@@ -74,6 +74,18 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; }
   text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px;
 }
 .motion:hover { text-decoration-color: currentColor; }
+/* With the eye (eye.js) the words stay out of its way, at the top and the bottom. */
+.eyed .stage, .eyed .shade, .eyed #scene { visibility: hidden; }
+.eyed.entered .stage, .eyed.entered .shade, .eyed.entered #scene { visibility: visible; will-change: transform; }
+.eyed .entry { touch-action: none; }
+.eyed .entry > * { animation: surface 1.3s 1.1s var(--out) both; }
+.eyed .entry span { top: max(4svh, env(safe-area-inset-top)); bottom: auto; text-shadow: 0 0 14px #000c; }
+.eyed .entry div { top: auto; bottom: calc(max(22px, env(safe-area-inset-bottom)) + clamp(30px, 5svh, 58px)); text-shadow: 0 0 18px #000b; }
+.eyed .motion { opacity: .8; }
+#eye { background: var(--night); }
+.entered #eye { background: none; }
+#eye.gone { opacity: 0; transition: opacity .18s linear; }
+@keyframes surface { from { opacity: 0; } }
 .entered .motion { display: none; }
 
 /* ---------- page ---------- */
@@ -161,7 +173,27 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.3; overflow: hidden; text
 .smashed.arriving .top { transition-delay: .8s; }
 .smashed.arriving .bio { transition-delay: .95s; }
 .smashed.arriving .player { transition-delay: 1.05s; }
+.dived.arriving .top { transition-delay: 1.55s; }
+.dived.arriving .bio { transition-delay: 1.7s; }
+.dived.arriving .player { transition-delay: 1.8s; }
 .flying main { touch-action: none; }       /* while the name is in pieces, a finger pushes them instead of scrolling */
+
+/* ---------- the big moments (show.js) ---------- */
+.away :is(.top, .bio, .player) { opacity: 0; transition: none; pointer-events: none; }      /* drawn into the 3D scene meanwhile */
+.back :is(.top, .bio, .player) { transition: none; }
+.away main, .falling main { touch-action: none; }
+@property --tx { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --ty { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.dim main {
+  -webkit-mask-image: radial-gradient(circle 40vh at var(--tx) var(--ty), #000 30%, rgb(0 0 0 / .07) 100%);
+  mask-image: radial-gradient(circle 40vh at var(--tx) var(--ty), #000 30%, rgb(0 0 0 / .07) 100%);
+}
+.dim .shade { visibility: hidden; }
+.loose * { transition: none !important; }
+.loose :is(.top, .foot, .foot *) { cursor: grab; }
+.loose { user-select: none; -webkit-user-select: none; }
+.loose #wave { visibility: hidden; }
+.loose :is(input, a) { pointer-events: none; }
 
 /* ---------- cinema mode: nobody has touched anything for a while ---------- */
 .cinema { cursor: none; }

@@ -186,6 +186,10 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   const world = () => ctx.setTransform(lens.z * dpr, 0, 0, lens.z * dpr, (lens.cx - lens.ox * lens.z) * dpr, (lens.cy - lens.oy * lens.z) * dpr);
   function onLetter(l) {                            // stand at the letter's foot, stretched and leaning
     const z = lens.z * dpr;
+    if (l.body) {                                   // it has come loose (gravity.js)
+      const { x, y, a, x0, y0 } = l.body, c = Math.cos(a) * dpr, s = Math.sin(a) * dpr;
+      ctx.setTransform(c, s, -s, c, x * dpr, y * dpr); ctx.transform(1, 0, -l.lean * l.tall, l.tall, l.x - x0, foot(l) - y0); return;
+    }
     ctx.setTransform(z, 0, -l.lean * l.tall * z, l.tall * z,
       (lens.cx + (l.x - lens.ox) * lens.z) * dpr, (lens.cy + (foot(l) - lens.oy) * lens.z) * dpr);
   }
@@ -232,7 +236,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     }
   }
   function drawCap(l) {
-    if (l.rise < .5) return;
+    if (l.rise < .5 || l.body) return;
     world();
     const n = l.top.length, X = c => l.x - pad + (c + .5) * COL + l.lean * l.top[c] * l.tall, Y = c => foot(l) - l.top[c] * l.tall;
     let c = 0;
@@ -281,7 +285,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
 
   /** One frame. Returns what the video and the page shading should do. */
-  function frame(now, dt, { want, pointer, cut, light, amount: front = 1, glass }) {
+  function frame(now, dt, { want, pointer, cut, light, amount: front = 1, glass, torch, controls, rope }) {
     const t = now - since;
     const out = { busy: false, zoom: 1, boost: 0, shade: mode === 'live' ? 1 : 0 };
     let wish = want;
@@ -344,7 +348,18 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
       const put = part => { const c = glass.draw(part); if (c) { flat(); ctx.drawImage(c, 0, 0, W, H); } };
       put('back'); if (cut) putBehind(cut, light, front, glass.tint); put('front'); flat();
     } else if (cut) { drawName(l => !l.held); putBehind(cut, light, front); drawName(l => l.held); } else drawName();
+    if (rope) {                                   // the metal between two windows (windows.js) runs behind one letter and in front of the next
+      flat(); ctx.globalCompositeOperation = 'destination-over'; ctx.drawImage(rope, 0, 0, W, H); ctx.globalCompositeOperation = 'source-over';
+      ctx.save(); ctx.beginPath(); letters.forEach((l, i) => { if (i % 2 === 0) ctx.rect(l.x - 2, 0, l.wide * .98, H); }); ctx.clip(); ctx.drawImage(rope, 0, 0, W, H); ctx.restore();
+    }
     drawPuffs(); drawFlakes(true);
+    if (torch) {                                  // a power cut: only what the torch falls on can be seen
+      flat(); ctx.globalCompositeOperation = 'source-atop';
+      const r = H * (W < H ? .30 : .40), g = ctx.createRadialGradient(torch.x, torch.y, 0, torch.x, torch.y, r), least = 1 - clamp(torch.on, 0, 1);
+      for (const [at, a] of [[0, .06], [.45, .22], [.78, .72], [1, .965]]) g.addColorStop(at, `rgba(5,6,5,${Math.max(a, least * .965)})`);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over';
+    }
+    if (controls) { flat(); controls(ctx, W, H); }
     return out;
   }
 
@@ -371,6 +386,15 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   return {
     letters, foot, measure, setReach, frame, letterAt, grab, drag, release, shake,
     get size() { return size; },
+    /** Nothing is rising, sinking or springing: the outline can be measured. */
+    get settled() { return mode === 'live' && letters.every(l => l.rise > .985 && Math.abs(l.speed) < .3 && Math.abs(l.sinkV) < .03 && Math.abs(l.sink - Math.round(l.sink)) < .003 && Math.abs(l.pull) + Math.abs(l.lean) < .04); },
+    /** The outline of a letter as page points, for gravity.js. */
+    hull(l) {
+      const points = [], y = foot(l); let a = -1, b = 0;
+      for (let c = 0; c < l.top.length; c++) if (l.top[c]) { if (a < 0) a = c; b = c; points.push([l.x - pad + (c + .5) * COL, y - l.top[c] * l.tall]); }
+      const x0 = l.x - pad + a * COL + 3, x1 = l.x - pad + (b + 1) * COL - 3;
+      return [...points.map(([x, h]) => [clamp(x, x0, x1), h]), [x0, y], [x1, y]];
+    },
     /** The band of the page the lettering can reach, for shatter.js. */
     room() { const low = foot(letters[0]) + pad * 1.5, high = low - TALL * size * (rest + reach) - pad * 4; return { y: high, h: low - high }; },
     /** Draws the bare lettering on another canvas, k pixels per page pixel, starting at height y. */

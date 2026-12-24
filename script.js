@@ -3,11 +3,17 @@
 
   // Changing a song? Run tools/make-levels.py too, or the effects won't match the music.
   // drop: what the name does when the beat drops: 'glass' shatters, 'liquid' melts, 'dust' blows away as gold.
+  // show: the big moments (show.js), as [beat it starts on, what, how many beats]. Keep them clear of the drops; 'dark' is meant to end on one.
   const TRACKS = [
-    { artist: 'LUCKI', title: 'GEEKED N BLESSED', src: 'track-01-lucki-geeked-n-blessed.mp3', drop: 'glass' },
-    { artist: 'LUCKI X BOAT', title: '01.11.25', src: 'track-02-lucki-x-boat-011125.m4a', drop: 'liquid' },
-    { artist: 'Yeat & Summrs', title: "Can't Get That", src: 'track-03-yeat-summrs-cant-get-that.mp3', drop: 'dust' },
+    { artist: 'LUCKI', title: 'GEEKED N BLESSED', src: 'track-01-lucki-geeked-n-blessed.mp3', drop: 'glass',
+      show: [[16, 'time', 12], [48, 'pull', 16], [72, 'dark', 8], [112, 'gravity', 12]] },
+    { artist: 'LUCKI X BOAT', title: '01.11.25', src: 'track-02-lucki-x-boat-011125.m4a', drop: 'liquid',
+      show: [[48, 'fall', 8], [64, 'dark', 8], [80, 'time', 12], [112, 'pull', 16], [136, 'gravity', 12], [152, 'dark', 8], [176, 'fall', 8], [208, 'time', 12], [224, 'gravity', 12], [256, 'pull', 16]] },
+    { artist: 'Yeat & Summrs', title: "Can't Get That", src: 'track-03-yeat-summrs-cant-get-that.mp3', drop: 'dust',
+      show: [[8, 'fall', 8], [24, 'pull', 16], [80, 'time', 12], [112, 'gravity', 12], [136, 'dark', 8], [160, 'pull', 16], [180, 'fall', 8]] },
   ];
+  // What each letter of the name starts when it is tapped or typed. 'window' opens a second window.
+  const LETTERS = { m: 'pull', a: 'time', d: 'dark', i: 'window', s: 'shatter', o: 'fall', n: 'gravity' };
   const NAME = 'madison';
   // Live Discord status through lanyard.rest. Needs this account to stay in discord.gg/lanyard; leave empty to hide it.
   const DISCORD_ID = '1267110208484937792';
@@ -25,6 +31,8 @@
   const film = window.createVideoFX ? createVideoFX($('film'), video, { share: SHARE }) : null;
   const glass = film && window.createShatter ? createShatter(video) : null;
   const mirror = film && window.createMirror ? createMirror($('glass')) : null;
+  const eye = film && window.createEye ? createEye($('eye'), video, { name: NAME, share: SHARE, iris: 'eye-iris.webp' }) : null;
+  let show = null, windows = null, flight = null;      // made further down, once everything they use exists
 
   /* ---------- reduced motion ----------
      Respected by default, but plenty of people switch Windows animations off for speed,
@@ -40,6 +48,7 @@
     $('motion').hidden = !prefersLess.matches;
     $('motion').textContent = calm ? 'turn on animations' : 'turn off animations';
     if (!entered) calm ? video.pause() : video.play().catch(() => {});
+    if (!entered) lookOut(!calm);
     wake();
   }
   $('motion').onclick = () => { store.set('motion', calm ? 'on' : 'off'); showMotion(); };
@@ -112,6 +121,7 @@
   }
   async function select(i, play, from) {
     const mine = ++token, broke = entered && smash(from, .3);      // before anything changes: the glass keeps the old song's picture
+    show?.end();
     index = (i + TRACKS.length) % TRACKS.length;
     if (play) playing = true;
     switching = true; head = 0;
@@ -170,10 +180,14 @@
   const tint = [188, 203, 144], tintTo = [188, 203, 144];
   let tintCss = '#bccb90', sampledAt = 0, tintShownAt = 0, crowd = 0;      // crowd: how much of the picture is people
   function sampleColour(now) {
-    if (now - sampledAt < 320 || video.readyState < 2) return;
-    sampledAt = now;
-    let px;
-    try {
+    let px = null;
+    if (film?.glances) {
+      if (now - sampledAt > 320 && video.readyState > 1) { sampledAt = now; film.glance(); }
+      if (!(px = film.glanced())) return;
+      crowd = 0; for (let i = 3; i < px.length; i += 4) crowd += px[i] / 255 / 336;
+    } else try {
+      if (now - sampledAt < 320 || video.readyState < 2) return;
+      sampledAt = now;
       swatch.drawImage(video, 0, video.videoHeight * SHARE, video.videoWidth, video.videoHeight * (1 - SHARE), 0, 0, 24, 14);
       crowd = swatch.getImageData(0, 0, 24, 14).data.reduce((sum, v, i) => i % 4 ? sum : sum + v, 0) / 255 / 336;
       swatch.drawImage(video, 0, 0, video.videoWidth, video.videoHeight * SHARE, 0, 0, 24, 14); px = swatch.getImageData(0, 0, 24, 14).data;
@@ -255,6 +269,7 @@
   let lastView = null;
   function paintPage(pen, k) {                  // the page as it looks this instant, without the controls
     const now = performance.now(), w = root.clientWidth, h = innerHeight, all = c => { pen.setTransform(1, 0, 0, 1, 0, 0); pen.drawImage(c, 0, 0, pen.canvas.width, pen.canvas.height); pen.setTransform(k, 0, 0, k, 0, 0); };
+    if (show?.world) { show.draw(now, 0, lastView, Math.max(0, shade)); all($('film')); return; }      // out in one of the 3D scenes: that is what breaks
     film.again(); film.draw(now, 0, lastView); all($('film'));
     const floor = parseFloat(root.style.getPropertyValue('--floor')) || h, lid = parseFloat(getComputedStyle($('shade')).getPropertyValue('--lid')) || 230;      // the same three fades as .shade
     pen.globalAlpha = Math.max(0, shade);
@@ -276,7 +291,7 @@
   }
   /** Cracks the page where it was clicked; the pieces let go after `wait` seconds. False when this device can't. */
   function smash(from, wait) {
-    if (!mirror?.ready || !film.ready || !lastView || calm || !quality || document.hidden) return false;
+    if (flight?.on || !mirror?.ready || !film.ready || !lastView || calm || !quality || document.hidden) return false;
     const clicked = from && from.detail > 0, x = clicked ? from.clientX : innerWidth * (.3 + .4 * Math.random()), y = clicked ? from.clientY : innerHeight * (.3 + .25 * Math.random());
     mirror.smash(performance.now(), x, y, wait, quality === 2, paintPage);
     setTimeout(() => film.hit(.5), wait * 1000);
@@ -297,35 +312,82 @@
   let held = null;
   addEventListener('pointermove', e => {
     if (e.clientX === pointer.x && e.clientY === pointer.y) return;      // browsers also report a move when the page changes under a still mouse
-    stir();
+    if (!flight?.on) stir();
     if (calm) return;
     const now = performance.now(), dt = clamp(now - pointer.at, 4, 60), dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
+    if (flight?.on && pointer.x > -1e3) push(Math.min(60, Math.hypot(dx, dy)));      // a mouse that comes back into the window jumps, that is no push
     if (pointer.x > -1e3 && now - pointer.at < 200) {
       pointer.vx = dx / dt; pointer.vy = dy / dt; pointer.speed = Math.hypot(dx, dy) / dt;
       const steps = clamp(Math.ceil(Math.hypot(dx, dy) / 16), 1, 8), force = clamp(pointer.speed * .05, .006, .085);
-      if (scene.mode === 'live') for (let i = 1; i <= steps; i++) film?.drop(pointer.x + dx * i / steps, pointer.y + dy * i / steps, .02, force);
+      if (scene.mode === 'live' && !flight?.on) for (let i = 1; i <= steps; i++) film?.drop(pointer.x + dx * i / steps, pointer.y + dy * i / steps, .02, force);
     }
     pointer.x = e.clientX; pointer.y = e.clientY; pointer.at = now;
     if (fine) { aim.x = e.clientX / innerWidth * 2 - 1; aim.y = e.clientY / innerHeight * 2 - 1; }
-    if (held) scene.drag(held, e.clientX, e.clientY);
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 9) tap = null;
+    if (gravity.on) gravity.drag(e.clientX, e.clientY);
+    else if (held) scene.drag(held, e.clientX, e.clientY);
     else if (fine) body.classList.toggle('over-letter', !onControl(e.target) && !!scene.letterAt(e.clientX, e.clientY));
     wake();
   }, { passive: true });
   $('main').addEventListener('pointerdown', e => {
-    if (e.button || calm || onControl(e.target)) return;
+    if (e.button || calm) return;
+    if (gravity.on) { if (gravity.grab(e.clientX, e.clientY)) body.classList.add('holding'); wake(); return; }      // everything can be thrown, the buttons too
+    if (onControl(e.target) || show?.solo || flight?.on) return;
     if (drop) {                                // in the middle of a drop: throw the pieces away from the finger
       if (drop.broken && !drop.whole) { glass.poke(e.clientX, e.clientY); film.drop(e.clientX, e.clientY, .07, .6); wake(); }
       return;
     }
     const l = scene.letterAt(e.clientX, e.clientY);
     if (l) {
-      held = l; scene.grab(l, e.clientX, e.clientY);
+      held = l; scene.grab(l, e.clientX, e.clientY); tap = { l, x: e.clientX, y: e.clientY, at: performance.now() };
       try { $('main').setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
       body.classList.add('holding');
     } else film?.drop(e.clientX, e.clientY, .05, .55);
     wake();
   });
-  $('main').addEventListener('dblclick', e => { if (!onControl(e.target) && scene.letterAt(e.clientX, e.clientY)) shatterNow(); });
+  $('main').addEventListener('dblclick', e => { if (!onControl(e.target) && !show?.solo && scene.letterAt(e.clientX, e.clientY)) shatterNow(); });
+  /* A short tap on a letter starts its moment; the wait is there to tell it from a double click, which breaks the name. */
+  let tap = null, tapTimer = 0;
+  const gravity = window.createGravity ? createGravity({ scene, main: $('main') }) : { on: false, release() {} };
+  function letterDown(char) {
+    const what = LETTERS[char];
+    if (!what || !entered || calm || !show) return;
+    if (flight?.on) { typed = char; return; }  // the camera is on its way back; the letter plays when it has landed
+    if (what === 'shatter') { shatterNow(); return; }
+    if (what === 'window') { if (fine && windows) windows.open(); else shatterNow(); return; }
+    if (!show.kind) windows?.act(what);
+    show.ask(what);
+    wake();
+  }
+  addEventListener('pointerup', () => {
+    if (gravity.on && gravity.release()) body.classList.remove('holding');
+    const t = tap; tap = null;
+    if (!t || performance.now() - t.at > 320) return;
+    if (LETTERS[t.l.char] === 'window' && fine) return;      // a new window needs the click itself, see below
+    clearTimeout(tapTimer); tapTimer = setTimeout(() => letterDown(t.l.char), 270);
+    tapped = tapped && performance.now() - tapped < 270 ? (clearTimeout(tapTimer), 0) : performance.now();
+  });
+  let tapped = 0;
+  $('main').addEventListener('click', e => {
+    if (gravity.on || onControl(e.target) || show?.solo || flight?.on || !fine || calm || !entered) return;
+    const l = scene.letterAt(e.clientX, e.clientY);
+    if (l && LETTERS[l.char] === 'window' && e.detail === 1 && Math.abs(l.pull) < .05) letterDown(l.char);
+  });
+  addEventListener('keydown', e => {
+    if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && LETTERS[e.key?.toLowerCase()]) letterDown(e.key.toLowerCase());
+  });
+  /* The wheel, or a finger moving up or down over the picture, dives into the "o". Not where the page itself needs to scroll. */
+  const scrolls = () => root.scrollHeight > innerHeight + 4;
+  const dive = by => { if (entered && !calm && show && !flight?.on && !scrolls() && show.scroll(by)) wake(); };
+  addEventListener('wheel', e => { if (!e.ctrlKey && Math.abs(e.deltaY) > 2) dive(clamp(e.deltaY * (e.deltaMode === 1 ? 33 : 1) / 420, -.6, .6)); }, { passive: true });
+  let finger = null;
+  addEventListener('touchstart', e => { finger = e.touches.length === 1 && !onControl(e.target) && !held && !gravity.on ? e.touches[0].clientY : null; }, { passive: true });
+  addEventListener('touchmove', e => {
+    if (finger === null || held || drop) return;
+    const y = e.touches[0].clientY, by = (finger - y) / innerHeight;
+    if (Math.abs(by) < (show?.kind === 'fall' ? .004 : .05)) return;
+    finger = y; dive(clamp(by * 3.2, -.6, .6));
+  }, { passive: true });
   function letGo() {
     if (!held) return;
     const l = held, force = scene.release(l);
@@ -357,13 +419,15 @@
   $('main').addEventListener('click', allowTilt);
 
   /* ---------- cinema mode ---------- */
-  let idleTimer = 0;
+  let idleTimer = 0, due = null;               // due: what cinema mode should be once a big moment is over
   function cinema(on) {
+    if (show?.solo || flight?.on) { due = on; if (!on) flight?.home(); return; }
     if (body.classList.contains('cinema') === on) return;
     body.classList.toggle('cinema', on);
     scene.sunk = on;
     wake();
   }
+  const bringBack = () => { body.classList.remove('cinema'); scene.sunk = false; };      // the page fades in while the camera is still landing
   function stir() {
     cinema(false);
     clearTimeout(idleTimer);
@@ -375,6 +439,48 @@
     else idleTimer = setTimeout(settleIn, CINEMA_AFTER);
   }
   for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, stir, { passive: true });
+
+  /* ---------- the flight: a while into cinema mode the camera leaves the page for one long shot (flight.js is the pilot, trip.js draws) ----------
+     It plays by itself. A mouse only tilts the view a little; a real push, a click, a key or a touch brings the page back. */
+  const FLIGHT_REST = 16000;                   // how long the page stays before the next one
+  const trip = film && window.createTrip && window.createFloats && window.createFlight ? createTrip(film, { version: 3 }) : null;
+  let typed = '', leave = null, rested = 0, readyAt = 0, pushed = 0, warm3d = false, pageShare = 1;      // pageShare: how much of the flat page is still to be seen
+  if (trip) flight = createFlight({ trip, app: {
+    aim: () => fine ? aim : { x: clamp(tilt.x * 2, -1, 1), y: clamp(tilt.y * 2, -1, 1) }, loud: () => scene.letters.map((_, i) => music(i)), under: on => muffle(on), lighter: () => {},
+  } });
+  function push(by) { pushed += by; if (pushed > .34 * Math.min(innerWidth, innerHeight)) stir(); }
+  function travel(now, dt) {
+    if (!flight || trip.failed || calm || !entered) { if (flight?.on) { flight.stop(); landedBack(now); } return; }
+    pushed *= Math.exp(-dt / 600);
+    if (flight.on) return;
+    if (!warm3d) {                             // gets ready a bit at a time, while nothing else is going on
+      if (!readyAt) readyAt = now + 5000;
+      if (now < readyAt || !quality || show?.kind || drop || held || scene.mode !== 'live') return;
+      readyAt = now + 90; if (trip.ready ? flight.warm(now, lastView) : trip.prepare(innerWidth <= 820)) warm3d = trip.ready && flight.warmed; return;
+    }
+    const pos = position(), fit = pos !== null && now > rested && quality && !flight.tired && body.classList.contains('cinema') && due === null && !show?.kind && !drop && !held && !gravity.on && !mirror?.running && scene.mode === 'live' && film.ready;
+    if (!fit) { leave = null; return; }
+    if (!leave || leave.song !== index || pos > leave.at + .5 || pos < leave.at - 24) leave = { song: index, at: flight.leaveAt(pos + 2, levels[index].drops) };      // two beats for the name to sink
+    if (pos >= leave.at) { flight.start(leave.at); leave = null; pushed = 0; }
+  }
+  function landedBack(now) {
+    rested = now + FLIGHT_REST; pageShare = 1; slow = counted = 0; muffle(false); film.again();
+    if (due !== null) { const on = due; due = null; cinema(on); }
+    if (typed) { const char = typed; typed = ''; setTimeout(() => letterDown(char), 450); }
+  }
+  /* Under water the song goes dull. Only with a mouse and outside Safari, which garbles sound that takes this way; elsewhere it just plays on. */
+  let sound = null, dull = null;
+  function wire() {
+    if (sound || !fine || !trip || calm || !window.AudioContext || /^((?!chrom|android|firefox|edg).)*safari/i.test(navigator.userAgent)) return;
+    try {
+      sound = new AudioContext(); sound.onstatechange = () => { if (sound.state !== 'running' && sound.state !== 'closed') sound.resume().catch(() => {}); };
+      sound.resume().then(() => {
+        if (dull || sound.state !== 'running') return;
+        dull = sound.createBiquadFilter(); dull.type = 'lowpass'; dull.frequency.value = 2e4; dull.Q.value = .3; const from = sound.createMediaElementSource(audio); from.connect(dull); dull.connect(sound.destination);
+      }).catch(() => {});
+    } catch { sound = null; }
+  }
+  function muffle(on) { if (dull) { const f = dull.frequency, at = sound.currentTime; f.cancelScheduledValues(at); f.setTargetAtTime(on ? 420 : 2e4, at, on ? .10 : .22); } }
 
   /* ---------- cuts on the beat: the video runs a touch faster or slower, so its next cut lands on a beat of the song ---------- */
   let plan = null, speed = 1, bentAt = 0;
@@ -410,7 +516,7 @@
     if (wait > .12 && now - bentAt > 300 && Math.abs(left / speed - wait) > .008) setSpeed(clamp(left / wait, .6, 1.6), now);
   }
   function landed(now) {                       // the picture just cut: push in on it, harder on the first beat of a bar
-    if (!plan || !sounding() || calm || Math.abs(plan.beat - head) > .1) return;
+    if (!plan || !sounding() || calm || flight?.on || Math.abs(plan.beat - head) > .1) return;
     punch = Math.max(punch, .35 + .65 * plan.weight);
     if (plan.weight > .8 && !drop && now - glitchedAt > 900) { glitchedAt = now; film?.hit(.55); }
     thump = Math.max(thump, .8 * plan.weight);
@@ -420,7 +526,7 @@
   let pour = null, spared = -1;
   function pouring() {
     const { beats, pours } = levels[index];
-    if (!sounding() || calm || !quality || drop || scene.mode !== 'live') { pour = null; return 0; }
+    if (!sounding() || calm || !quality || drop || show?.kind || flight?.on || scene.mode !== 'live') { pour = null; return 0; }
     if (pour !== null && (head < beats[pour - 1] || head >= beats[pour + 2])) {
       if (head >= beats[pour + 2] && head < beats[pour + 2] + .3) { film.hit(.8); glitchedAt = performance.now(); punch = Math.max(punch, 1.1); }
       pour = null;
@@ -459,12 +565,12 @@
   }
   function shatterNow() {                      // double-click the name: break it on the next beat
     const { beats } = levels[index], b = beats.findIndex(x => x > head + .3);
-    if (glass && !drop && sounding() && !calm && quality && scene.mode === 'live' && b > 0 && b + 8 < beats.length) schedule(head, beats[b], beats[b + 4], beats[b + 8], turns++ % 2 === 0);
+    if (glass && !drop && !show?.solo && !flight?.on && sounding() && !calm && quality && scene.mode === 'live' && b > 0 && b + 8 < beats.length) schedule(head, beats[b], beats[b + 4], beats[b + 8], turns++ % 2 === 0);
   }
   function watchDrop(dt) {
     if (!glass) return null;
     const { beats, drops } = levels[index];
-    if (!drop && sounding() && !calm && quality && scene.mode === 'live') {
+    if (!drop && !show?.solo && !flight?.on && sounding() && !calm && quality && scene.mode === 'live') {
       const d = drops.find(d => beats[d + 8] && head >= beats[d - 2] && head < beats[d - 1]);
       if (d) schedule(beats[d - 2], beats[d], beats[d + 4], beats[d + 8], drops.indexOf(d) % 2 === 0);      // time stops on every other one
     }
@@ -499,6 +605,59 @@
     return free + (.9 - free) * clamp((head - drop.from) / (drop.hit - drop.from) * 1.5, 0, 1);
   };
 
+  /* ---------- the big moments: started by the song, a letter or the wheel; show.js does the rest ---------- */
+  function position() {                        // where the song is, counted in beats
+    const { beats } = levels[index], n = beats.length;
+    if (!sounding() || n < 4) return null;
+    let i = position.i || 0; if (i >= n || beats[i] > head) i = 0;
+    while (i + 1 < n && beats[i + 1] <= head) i++;
+    position.i = i;
+    const long = i + 1 < n ? beats[i + 1] - beats[i] : (beats[n - 1] - beats[0]) / (n - 1);
+    return i + (head - beats[i]) / long;
+  }
+  let look = .5;                               // where the people are in the picture, left to right
+  if (film && window.createShow) {
+    const world = window.createWorld ? createWorld(film, scene, $('scene')) : null;
+    if (!calm && !prefersLess.matches) setTimeout(() => world?.warm(), 400);
+    show = createShow({ film, scene, world, gravity, main: $('main'), app: {
+      position, letGo, quality: () => quality, front: () => front, focus: () => look, tilt: () => tilt, pointer: () => pointer,
+      aim: () => fine ? aim : { x: clamp(tilt.x * 2, -1, 1), y: clamp(tilt.y * 2, -1, 1) },
+      loud: () => scene.letters.map((_, i) => music(i)), size: () => ({ W: root.clientWidth, H: innerHeight }), scale: () => Math.min(devicePixelRatio || 1, 1.5),
+      blocked: () => !entered || flight?.on || calm || !quality || switching || !!drop || !!held || document.hidden || scene.mode !== 'live' || !film.ready || !!mirror?.running,
+      broken: () => switching || calm || !quality || scene.mode !== 'live' || !film.ready,
+      punch: x => { punch = Math.max(punch, x); }, thump: (x = 1) => { thump = Math.max(thump, x); },
+      settle: () => { if (due !== null) { const on = due; due = null; cinema(on); } wake(); },
+    } });
+  }
+  let cued = -1;
+  function cue() {                             // the moments written down for this song
+    const pos = position();
+    if (pos === null || show.kind || drop || flight?.on || leave) return;
+    const next = TRACKS[index].show?.find(([at]) => pos >= at - .5 && pos < at + .15), key = next ? index * 1000 + next[0] : -1;
+    if (!next) { cued = -1; return; }
+    if (cued !== key && show.begin(next[1], { from: next[0], beats: next[2] })) cued = key;
+  }
+
+  /* ---------- a second window of this page: same song, same moment, joined by liquid metal ---------- */
+  if (film && window.createWindows) windows = createWindows({ film, scene, app: {
+    share: SHARE, wake: () => wake(),
+    state: () => ({ entered: entered && !calm && !document.hidden, song: index, head: switching ? 0 : audio.currentTime, playing: playing && !switching, film: video.currentTime }),
+    act: kind => { show?.ask(kind); wake(); },
+    follow(on) {                               // only the older window makes sound
+      audio.muted = on || (audio.muted && !navigator.userActivation?.hasBeenActive);
+      if (on && !entered && !calm) enter();
+    },
+    match(lead, late) {
+      if (!entered || switching) return;
+      if (lead.song !== index) { select(lead.song, lead.playing); return; }
+      if (lead.playing !== playing) { lead.playing ? start() : stop(); return; }
+      const at = lead.head + (lead.playing ? late : 0);
+      if (lead.playing && audio.readyState > 2 && Math.abs(audio.currentTime - at) > .09) { audio.currentTime = Math.min(at + .03, length() - .2); if (Math.abs(video.currentTime - lead.film) > .4 && !show?.kind) video.currentTime = lead.film; }
+    },
+    met(x, y) { film.hit(.9); punch = 1.4; thump = 1; for (let i = 0; i < 6; i++) film.drop(clamp(x, 0, innerWidth), clamp(y, 0, innerHeight), .05 + i * .04, .5); wake(); },
+  } });
+  addEventListener('pointerdown', () => { if (audio.muted && !windows?.following) audio.muted = false; });
+
   /* ---------- what the current shot needs: levels come from shots.js, which tools/make-cutout.py writes ---------- */
   const { shots, focus: track, every } = window.SHOTS || { shots: [[0, 15]], focus: [50], every: 1 };
   let shot = 0, front = 1;
@@ -530,8 +689,57 @@
     return lamp;
   }
 
+  /* ---------- the eye in liquid chrome (eye.js) guards the entrance; the click falls through its pupil onto the page ---------- */
+  const SHARPNESS = [1.45, 1, .75, .55];       // how finely it is drawn: it starts at 1, a slow device moves down the list, a fast one tries the extra fine first step
+  let guarded = false, sharp = 1, usual = 0, warm = 0, blurred = 0, looked = 0, waited = 0;
+  function lookOut(on) {
+    guarded = on && !!eye && !eye.failed && !entered && quality > 0;
+    $('eye').hidden = !guarded; body.classList.toggle('eyed', guarded);
+    if (guarded) eyeSize();
+  }
+  function eyeSize() { const w = root.clientWidth; if (guarded && !eye.leaving) eye.resize(w, innerHeight, Math.min(devicePixelRatio || 1, w < 820 ? 1.6 : 1.5, 2560 / w) * Math.min(SHARPNESS[sharp], 3200 / w)); }
+  /** One frame of the eye. True when the page behind it doesn't need drawing. */
+  function guard(now, dt, raw) {
+    if (!eye.failed && !eye.ready && (waited += Math.min(raw, 250)) < 5000) return true;      // still loading: a dark screen and the words
+    if (eye.failed || !eye.ready) { lookOut(false); return false; }
+    eye.frame(now, dt, pointer, fine ? drift : { x: tilt.x * .6, y: tilt.y * .6 });
+    if (eye.leaving) {
+      const { x, y, r, through } = eye.hole, w = root.clientWidth, h = innerHeight, q = Math.min(1, 2.1 * r / Math.min(w, h)), size = 2 * q - q * q;      // the page is tiny at first and fills the pupil all the way
+      for (const el of [document.querySelector('.stage'), $('shade'), $('scene')]) el.style.transform = through || q === 1 ? '' : `translate(${(x - w / 2) * (1 - q)}px, ${(y - h / 2) * (1 - q)}px) scale(${size})`;
+      if (through) land();
+      return false;
+    }
+    if (raw < 250 && ++blurred > 0) looked += raw;
+    if (blurred === 70) {
+      const average = looked / 70; looked = 0; blurred = -6;
+      if (sharp ? average > 21 && sharp < 3 : average > usual * 1.12) { sharp++; eyeSize(); }
+      else if (average > 45) { quality = Math.min(quality, 1); lookOut(false); return false; }
+      else if (sharp === 1 && !usual && average < 17.5 && fine) { usual = average; sharp = 0; eyeSize(); }
+    }
+    if (film.ready) warm++;                    // the page gets a few frames in secret, so nothing has to load during the fall
+    return warm > 4;
+  }
+  function land() {
+    guarded = false; $('eye').classList.add('gone');
+    film.hit(1); punch = 1.35; burst(innerWidth / 2, innerHeight / 2);
+    setTimeout(() => { $('eye').hidden = true; body.classList.remove('eyed'); eye.free(); }, 220);
+  }
+  function mood(state) {                       // it is awake when the owner is
+    if (!eye) return;
+    eye.mood = state;
+    const away = state === 'offline' && guarded;
+    document.querySelector('.entry strong').textContent = away ? 'click to wake up' : 'click to enter';
+    document.querySelector('.entry small').textContent = (away ? 'asleep while offline on discord' : guarded ? known : '') + (away || guarded && known ? ', sound on' : 'sound on');
+  }
+
+  /* ---------- it remembers who came before: a number and a date in this browser, nothing else, and it never leaves it ---------- */
+  const [visits, lastVisit] = (store.get('visits') || '0,0').split(',').map(Number), hour = new Date().getHours(), late = hour < 5;
+  const known = visits > 3 ? `you again, visit ${visits + 1}` : visits ? 'welcome back' : late ? 'up late' : '';
+  eye?.remember(visits, late);
+  const countVisit = () => { if (Date.now() - lastVisit > 18e5) store.set('visits', (visits || 0) + 1 + ',' + Date.now()); };
+
   /* ---------- one loop for everything that moves; it sleeps when nothing does ---------- */
-  let frame = 0, last = 0, shade = -1, cinemaShade = 0;
+  let frame = 0, last = 0, shade = -1, cinemaShade = 0, wasAway = false, stood = null, seen = 1;
   const idle = (i, l) => {                     // before entering: a slow swell, and letters rise to meet the cursor
     if (calm) return 0;
     const near = fine ? Math.exp(-(((pointer.x - l.x - l.wide / 2) / (l.wide * 1.1)) ** 2)) : 0;
@@ -548,24 +756,36 @@
     listen(now);
     const k = 1 - Math.exp(-dt / 260);
     drift.x += (aim.x - drift.x) * k; drift.y += (aim.y - drift.y) * k;
+    if (guarded && guard(now, dt, raw)) { pointer.speed *= Math.exp(-dt / 90); frame = requestAnimationFrame(tick); return; }
     const drifting = Math.abs(aim.x - drift.x) + Math.abs(aim.y - drift.y) > .002;
     const view = { driftX: drift.x * .014, driftY: -drift.y * .014, zoom: 1.06, focus: .5 };
-    if (film && !calm) view.focus = direct(film.look(now, dt), now, dt);
+    if (film && !calm) look = view.focus = direct(film.look(now, dt), now, dt);
     steer(now);
     punch = punch > .004 ? punch * Math.exp(-dt / 170) : 0;
-    view.zoom = 1.06 * (1 + .045 * punch + .035 * ease(camera.frozen));
+    view.zoom = 1.06 * (1 + .045 * punch * pageShare + .035 * ease(camera.frozen));
     Object.assign(view, { frozen: camera.frozen, swing: camera.swing, rise: camera.rise, chrome: film ? pouring() : 0 });
-    const cut = film && !calm && scene.mode === 'live' ? film.cutout(now, dt, view) : null;
-    const broken = watchDrop(dt);
-    const s = scene.frame(now, dt, { want: drop ? standing : entered ? music : idle, glass: broken, pointer, cut, light: cut && quality ? shotLight() : null, amount: front });
+    if (show && !calm) { cue(); show.update(now, dt, view); }
+    windows?.update(now, dt); travel(now, dt); if (film) film.steady = !!flight?.on;
+    const off = !!flight?.on && pageShare < .003;        // the flat page is out of sight: no need to draw it
+    const cut = film && !calm && !off && scene.mode === 'live' ? film.cutout(now, dt, view) : null;
+    const broken = watchDrop(dt), rope = windows && !calm && !off ? windows.draw(now, thump, cut, front) : null;
+    const s = off && stood ? stood : stood = scene.frame(now, dt, { want: show?.pose ? i => show.pose[i] : drop ? standing : entered ? music : idle, glass: broken, pointer, cut, light: cut && quality ? shotLight() : null, amount: front, torch: show?.torch, controls: show?.world ? show.drawPanel : null, rope });
     pointer.speed *= Math.exp(-dt / 90);
+    const away = !!show?.world && !calm;        // the page is part of a 3D scene now, drawn whole on the video's canvas
+    if ((away || off) !== wasAway) { wasAway = away || off; $('scene').style.visibility = $('shade').style.visibility = wasAway ? 'hidden' : ''; }
     if (film && !calm) {
-      film.draw(now, dt, lastView = { ...view, zoom: view.zoom * s.zoom, boost: s.boost + .1 * punch });
+      lastView = { ...view, zoom: view.zoom * s.zoom, boost: s.boost + .1 * punch * pageShare };
+      if (flight?.on) {
+        if (flight.frame(now, dt, position(), lastView, shot)) { pageShare = flight.shade; if (due === false && flight.leaving && pageShare > .04) { due = null; bringBack(); } }
+        else { landedBack(now); film.draw(now, dt, lastView, !!rope); }
+      } else if (away) show.draw(now, dt, lastView, s.shade * (1 - cinemaShade));
+      else film.draw(now, dt, lastView, !!rope);
       if (film.ready && $('film').hidden) { $('film').hidden = false; document.querySelector('.stage').classList.add('drawn'); }
     }
     mirror?.draw(now);
     cinemaShade += ((body.classList.contains('cinema') ? .45 : 0) - cinemaShade) * (1 - Math.exp(-dt / 600));
-    const dark = s.shade * (1 - cinemaShade);
+    const dark = s.shade * (1 - cinemaShade) * pageShare;
+    if (Math.abs(seen - pageShare) > .002 || (seen !== pageShare && (pageShare === 1 || pageShare === 0))) { seen = pageShare; $('scene').style.opacity = seen === 1 ? '' : seen.toFixed(3); }
     if (Math.abs(dark - shade) > .002) { shade = dark; $('shade').style.opacity = dark.toFixed(3); }
 
     if (!calm) sampleColour(now);
@@ -580,7 +800,7 @@
   /* ---------- slower devices: step the effects down until it runs smoothly ---------- */
   let quality = matchMedia('(max-width: 820px)').matches ? 1 : 2, slow = 0, counted = 0;
   function watchSpeed(raw) {
-    if (raw > 250 || !quality) return;         // a background tab, not a slow one
+    if (raw > 250 || !quality || show?.solo || flight?.on) return;      // a background tab, not a slow one; the big moments keep their own count
     slow += raw; counted++;
     if (counted < 100) return;
     const average = slow / counted; slow = counted = 0;
@@ -609,6 +829,7 @@
     mirror?.resize(w, h, Math.min(devicePixelRatio || 1, w < 820 ? 2 : quality === 2 ? 1.5 : 1.25, 2048 / w));
     film?.resize(w, h, Math.min(devicePixelRatio || 1, 1.5, 1920 / w) * [.6, .85, 1][quality]);
 
+    eyeSize();
     W = canvas.clientWidth; H = canvas.clientHeight;
     canvas.width = W * dpr; canvas.height = H * dpr;
     pen.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -619,19 +840,24 @@
   document.fonts.load('800 100px Syne', NAME).then(measure, () => {});
 
   /* ---------- controls ---------- */
-  $('entry').onclick = e => {
+  function enter(e) {
     if (entered) return;
-    const broke = smash(e, .46);
-    entered = true;
-    body.classList.add('entered', 'arriving'); body.classList.toggle('smashed', broke);
+    const fall = guarded && eye.ready ? eye.enter(e ? level : 0) : 0;
+    if (!fall) { lookOut(false); if (eye) setTimeout(() => eye.free(), 900); }      // it isn't there, or never got ready: the old way in
+    const broke = !fall && smash(e, .46);
+    entered = true; countVisit();
+    body.classList.add('entered', 'arriving'); body.classList.toggle('smashed', broke); body.classList.toggle('dived', !!fall);
     setTimeout(() => body.classList.remove('arriving'), 3600);
     $('main').inert = false;
     video.play().catch(() => {});
+    if (e?.isTrusted !== false && navigator.userActivation?.hasBeenActive) wire();
     start(1600);
     stir();                                    // the wait for cinema mode starts from here
-    if (broke) scene.reveal(performance.now(), 560); else scene.enter(performance.now(), () => burst(innerWidth / 2, innerHeight / 2));
+    if (fall) scene.reveal(performance.now(), fall - 380); else if (broke) scene.reveal(performance.now(), 560); else scene.enter(performance.now(), () => burst(innerWidth / 2, innerHeight / 2));
     $('play').focus({ preventScroll: true });
-  };
+  }
+  $('entry').onclick = enter;
+  $('main').addEventListener('click', e => { if (gravity.on) { e.preventDefault(); e.stopPropagation(); } }, true);      // while things fall, a click only throws them
   $('play').onclick = () => playing ? stop() : start();
   $('prev').onclick = e => select(index - 1, true, e);
   $('next').onclick = e => select(index + 1, true, e);
@@ -707,12 +933,14 @@
       $('presence').textContent = text;
       $('presence').style.setProperty('--state', { online: '#5fcf86', idle: '#f0b45a', dnd: '#ef6a63' }[state] || '#8b8f86');
       $('presence').hidden = false;
+      mood(['online', 'idle', 'dnd'].includes(state) ? state : 'offline');
     } catch { $('presence').hidden = true; }
   }
 
   select(0, false);
   setQuality();
   showMotion();
+  mood(eye?.mood || 'online');
   if (/^\d{15,21}$/.test(DISCORD_ID)) {
     const known = store.get('picture');        // last picture seen, so returning visitors don't watch it change
     if (known && known.startsWith(`https://cdn.discordapp.com/avatars/${DISCORD_ID}/`)) showPicture(known);

@@ -1,7 +1,8 @@
 /* Draws the background video through WebGL so it can ripple like water and glitch on the bass.
    The lower third of the video file is a cutout of the people in the picture above it; scene.js uses it
    to stand the name behind them. The same cutout lets it turn those people into chrome, and move the camera
-   around them while the picture is frozen.
+   around them while the picture is frozen, keep copies of them from earlier beats, run one side of the screen
+   behind the other, and light them with a torch. world.js builds its 3D scenes from the picture drawn here.
    createVideoFX returns null when WebGL2 isn't available; the plain <video> underneath then shows instead. */
 window.createVideoFX = (canvas, video, options) => {
   'use strict';
@@ -36,12 +37,25 @@ window.createVideoFX = (canvas, video, options) => {
     in vec2 uv; out vec4 o;
     uniform sampler2D film, water, fine, wide, plate;
     uniform vec2 cover, drift, texel, swing;
-    uniform float zoom, glitch, seed, wet, boost, share, only, chrome, frozen, time, aspect;
+    uniform float zoom, glitch, seed, wet, boost, share, only, chrome, frozen, time, aspect, mark, dark;
+    uniform vec3 torch;                                      // where it points on screen, and how bright it is
+    uniform highp sampler2DArray past, stills;               // the last couple of seconds of video, and frames kept from earlier beats
+    uniform vec4 bend, clones[10];                           // bend: centre, strength in frames, newest layer. clones: shift, size, strength, layer
+    uniform int copies;
+    float late = 0.;                                         // how many frames ago this pixel is
     ${window.DROPS ? DROPS.METAL : 'vec3 metal(vec3 n, vec2 at, float aspect, sampler2D room, float share, out vec3 film) { film = vec3(0); return film; }'}
     float rnd(float n) { return fract(sin(n * 127.1 + seed * 311.7) * 43758.5453); }
     vec2 fold(vec2 q) { return 1. - abs(1. - mod(q, 2.)); }
-    vec3 look(vec2 q) { q = fold(q); return texture(film, vec2(q.x, 1. - share + share * clamp(q.y, .0012, .9988))).rgb; }
-    float person(vec2 q) { q = fold(q); return smoothstep(.1, .9, texture(film, vec2(q.x, (1. - share) * clamp(q.y, .003, .997))).g); }
+    vec3 tape(vec2 p) {
+      if (late < .02) return texture(film, p).rgb;
+      float n = float(textureSize(past, 0).z), at = bend.w - late, a = floor(at);
+      float k = at - a; k = k * k * (3. - 2. * k);          // four frames run together, so fast moves smear instead of doubling
+      vec3 then = (texture(past, vec3(p, mod(a - 1. + n, n))).rgb * (1. - k) + texture(past, vec3(p, mod(a + n, n))).rgb * (2. - k) + texture(past, vec3(p, mod(a + 1. + n, n))).rgb * (1. + k)
+                 + (late > 2. ? texture(past, vec3(p, mod(a + 2. + n, n))).rgb : texture(film, p).rgb) * k) * .25;
+      return late > 1. ? then : mix(texture(film, p).rgb, then, late);
+    }
+    vec3 look(vec2 q) { q = fold(q); return tape(vec2(q.x, 1. - share + share * clamp(q.y, .0012, .9988))); }
+    float person(vec2 q) { q = fold(q); return smoothstep(.1, .9, tape(vec2(q.x, (1. - share) * clamp(q.y, .003, .997))).g); }
     float bright(vec4 c) { return dot(c.rgb, vec3(.2126, .7152, .0722)); }
     /** The room as it would look without anyone in it: borrowed from around them, from ever further away until something is found. */
     vec3 empty(vec2 q) {
@@ -70,6 +84,21 @@ window.createVideoFX = (canvas, video, options) => {
         c = mix(c, vec3(dot(c, vec3(.2126, .7152, .0722))) * vec3(.80, .92, 1.12), .55 * frozen) * (1. - .34 * frozen);
         c = mix(c, look(near), who);
       } else c = look(q);
+      if (copies > 0) {                                      // earlier selves, oldest furthest back
+        c *= 1. - .35 * clones[copies - 1].z;
+        for (int i = 0; i < copies; i++) {
+          vec4 k = clones[i]; vec2 at = (q - vec2(.5 + k.x, .06)) / k.y + vec2(.5, .06);
+          if (at.x < .004 || at.x > .996 || at.y > .996 || at.y < .004) continue;
+          float m = smoothstep(.12, .85, texture(stills, vec3(at.x, (1. - share) * clamp(at.y, .003, .997), k.w)).g) * k.z;
+          m *= smoothstep(.004, .07, at.x) * smoothstep(.996, .93, at.x);      // someone cut off by the edge of the frame fades out there
+          if (m < .01) continue;
+          float edge = m - smoothstep(.12, .85, texture(stills, vec3(at.x + (k.x > 0. ? -.006 : .006), (1. - share) * clamp(at.y + .004, .003, .997), k.w)).g) * k.z;
+          vec3 body = texture(stills, vec3(at.x, 1. - share + share * at.y, k.w)).rgb; float age = float(copies - i) / 10.;
+          body = mix(body, vec3(bright(vec4(body, 1.))) * mix(vec3(1.25, .92, .62), vec3(.55, .80, 1.35), age), .30 + .45 * age) * (1.12 - .5 * age);
+          c = mix(c, body, m) + max(edge, 0.) * vec3(1., .93, .84) * .22;
+        }
+        c = mix(c, look(q), who);
+      }
       if (chrome > 0. && who > .01) {
         float line = chrome * 1.4 - .2 - near.y - .035 * sin(near.x * 38. + time * 3.) - .02 * sin(near.x * 91.);      // pours upwards
         float done = smoothstep(-.012, .012, line);
@@ -78,8 +107,26 @@ window.createVideoFX = (canvas, video, options) => {
       }
       return c;
     }
+    /** A torch held just in front of the picture: people are rounded by their outline and cast a shadow on the room behind them. */
+    vec3 torchlight(vec3 c, vec2 q, vec2 toTexture) {
+      vec2 e = 1.6 / vec2(textureSize(wide, 0)), to = (torch.xy - uv) * vec2(aspect, 1); q = fold(q);
+      vec4 fx = texture(fine, q + vec2(e.x, 0)) - texture(fine, q - vec2(e.x, 0)), fy = texture(fine, q + vec2(0, e.y)) - texture(fine, q - vec2(0, e.y));
+      vec4 wx = texture(wide, q + vec2(e.x * 3., 0)) - texture(wide, q - vec2(e.x * 3., 0)), wy = texture(wide, q + vec2(0, e.y * 3.)) - texture(wide, q - vec2(0, e.y * 3.));
+      float who = person(q), far = length(to), size = aspect < 1. ? .26 : .34;
+      vec3 n = normalize(vec3(-(vec2(bright(fx), bright(fy)) * 2.2 + vec2(bright(wx), bright(wy)) * 2.6 + vec2(wx.a, wy.a) * 3.2 * who), 1.));
+      vec3 l = normalize(vec3(to, .20 + .16 * (1. - who)));
+      float shade = 0.;                                      // the room behind a person, seen from the torch
+      for (int i = 1; i <= 10; i++) shade = max(shade, texture(wide, fold(q + (torch.xy - uv) * toTexture * float(i) * .022)).a * (1.15 - float(i) * .07));
+      float beam = smoothstep(size, size * .35, far) + .30 * smoothstep(size * 1.03, size * .92, far) * smoothstep(size * .70, size * .95, far) + .16 * exp(-far * far * 7.);
+      float hit = max(dot(n, l), 0.), gloss = pow(max(dot(reflect(-l, n), vec3(0, 0, 1)), 0.), 18.) * who;
+      float lit = beam * (.30 + 1.5 * hit * hit) * (1. - .86 * (1. - who) * smoothstep(.25, .9, shade));
+      vec3 lift = c * 1.35 + pow(max(c, 0.), vec3(.6)) * .15, seen = lift * lit * torch.z * vec3(1.06, 1., .90) + gloss * beam * torch.z * .14;
+      return 1. - exp(-seen * 1.25) + c * .012 + beam * torch.z * .012;      // bright walls glow instead of burning out
+    }
     void main() {
       vec2 p = uv, slope = vec2(0);
+      if (bend.y < -1.) late = bend.z;                        // everything runs late: the tape played backwards
+      else if (bend.z > .01) { vec2 d = (uv - bend.xy) * vec2(aspect, .55); late = bend.z * smoothstep(.02, max(.75, aspect * .62), length(d)); }
       if (wet > .5) slope = vec2(
         texture(water, uv + vec2(texel.x, 0)).r - texture(water, uv - vec2(texel.x, 0)).r,
         texture(water, uv + vec2(0, texel.y)).r - texture(water, uv - vec2(0, texel.y)).r);
@@ -95,8 +142,9 @@ window.createVideoFX = (canvas, video, options) => {
 
       c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .86);
       c = ((c - .5) * 1.05 + .5) * mix(.76, 1., boost);
-      float shine = max(0., dot(slope, vec2(.55, .83)));
-      o = vec4(c + shine * shine * 2.2 + shine * .12, 1);
+      if (dark > .001) c = mix(c, torchlight(c, q, cover / zoom), dark);
+      float shine = max(0., dot(slope, vec2(.55, .83))) * (1. - dark);
+      o = vec4(c + shine * shine * 2.2 + shine * .12, mark > .5 ? person(q) : 1.);
     }`;
 
   // Small copies of the frame with the cutout as their alpha: sharp-ish, blurred, and one with the people taken out.
@@ -180,6 +228,35 @@ window.createVideoFX = (canvas, video, options) => {
     return true;
   }
 
+  /* ---------- the tape: the last couple of seconds of video, and single frames kept from earlier beats ---------- */
+  const COPY = `#version 300 es
+    precision highp float; in vec2 uv; out vec4 o; uniform sampler2D film; uniform vec2 by;
+    void main() { o = vec4(0); for (int i = 0; i < 4; i++) o += texture(film, uv + (vec2(i & 1, i >> 1) - .5) * by) * .25; }`;
+  const STILLS = 10;
+  function layers(n, w, h) {
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture); gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, w, h, n);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, v);
+    return texture;
+  }
+  const blank = layers(1, 1, 1);
+  let reel = null, taping = false, newest = 0, filled = 0, stillAt = 0;
+  function thread(big) {                            // load the tape: big screens keep more, and sharper, frames
+    if (reel) return !reel.off;
+    try {
+      const w = big ? 720 : 400, h = Math.round(w * (video.videoHeight / video.videoWidth || .84)), n = big ? 44 : 26;
+      reel = { w, h, n, past: layers(n, w, h), stills: layers(STILLS, w, h), copy: build(COPY), target: gl.createFramebuffer() };
+      if (gl.getError() === gl.OUT_OF_MEMORY) throw new Error('no room for the tape');
+    } catch (err) { console.warn('Time effects off:', err.message); reel = { off: true }; }
+    return !reel.off;
+  }
+  function record(texture, layer) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, reel.target); gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, layer);
+    gl.viewport(0, 0, reel.w, reel.h); gl.useProgram(reel.copy.program);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film); gl.uniform1i(reel.copy.at('film'), 0); gl.uniform2f(reel.copy.at('by'), .5 / reel.w, .5 / reel.h);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   const film = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, film);
   for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT], [gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
@@ -218,6 +295,29 @@ window.createVideoFX = (canvas, video, options) => {
     pools.reverse();
   }
 
+  /* ---------- a tiny copy of the frame for script.js to read colours from; the answer is fetched later, so nothing waits for it ---------- */
+  const GLANCE = `#version 300 es
+    precision highp float; in vec2 uv; out vec4 o; uniform sampler2D film; uniform float share;
+    void main() {
+      vec4 sum = vec4(0);
+      for (int i = 0; i < 64; i++) {
+        vec2 p = uv + (vec2(i & 7, i >> 3) / 8. - .4375) / vec2(24, 14);
+        sum += vec4(texture(film, vec2(p.x, 1. - share + p.y * share)).rgb, texture(film, vec2(p.x, p.y * (1. - share))).r);
+      }
+      o = sum / 64.;
+    }`;
+  let eye = null;
+  function openEye() {
+    try {
+      const program = build(GLANCE), store = gl.createRenderbuffer(), target = gl.createFramebuffer(), buffer = gl.createBuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, store); gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 24, 14);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, store);
+      const fine = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE; gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!fine) return { off: true };
+      return { program, target, buffer, sync: null, px: new Uint8Array(24 * 14 * 4) };
+    } catch (err) { console.warn('Reading colours the slow way:', err.message); return { off: true }; }
+  }
+
   /* ---------- video frames: upload each one once ---------- */
   let fresh = true, loaded = false, shown = 0;            // shown: the time of the frame on screen, to the exact frame
   if (video.requestVideoFrameCallback) {
@@ -248,18 +348,20 @@ window.createVideoFX = (canvas, video, options) => {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       fresh = false; loaded = true; stamp++;
+      if (taping) { newest = (newest + 1) % reel.n; filled = Math.min(filled + 1, reel.n); record(reel.past, newest); }
     }
   }
   const crop = { x: 0, wide: 1 };                   // the part of the frame's width that is on screen
-  function paint({ driftX, driftY, zoom, boost = 0, focus = .5, chrome = 0, frozen = 0, swing = 0, rise = 0 }, w, h, only) {
-    const extra = (chrome > 0 || frozen > .001) && canFloat && !!window.DROPS && shrinkFrame(frozen > .001);
+  const map = [0, 0, 1, 1];                         // from screen to frame: left, bottom, width, height
+  function paint({ driftX, driftY, zoom, boost = 0, focus = .5, chrome = 0, frozen = 0, swing = 0, rise = 0, bend = null, clones = null, dark = 0, torch = null }, w, h, only, target = null) {
+    const extra = (chrome > 0 || frozen > .001 || dark > .001) && canFloat && !!window.DROPS && shrinkFrame(frozen > .001);
     const screen = W / H, frame = video.videoWidth / (video.videoHeight * share) || screen;
     crop.wide = Math.min(1, screen / frame) / zoom;
     const spare = (1 - crop.wide) / 2 - .015;       // on narrow screens, follow the person instead of the middle of the frame
     if (spare > .15) driftX += Math.max(-spare, Math.min(spare, focus - .5));
     crop.x = .5 + driftX - crop.wide / 2;
     gl.useProgram(picture.program);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
     gl.viewport(0, 0, w, h);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film);
     gl.uniform1i(picture.at('film'), 0);
@@ -278,6 +380,16 @@ window.createVideoFX = (canvas, video, options) => {
     const cover = Math.min(1, screen / frame) / zoom;          // the same distance on screen on a phone as on a desktop
     gl.uniform2f(picture.at('swing'), extra ? swing * cover : 0, extra ? rise * cover : 0);
     gl.uniform1f(picture.at('chrome'), extra ? chrome : 0); gl.uniform1f(picture.at('frozen'), extra ? frozen : 0);
+    const seenX = Math.min(1, screen / frame) / zoom, seenY = Math.min(1, frame / screen) / zoom, tape = reel && !reel.off;
+    map[0] = .5 + driftX - seenX / 2; map[1] = .5 + driftY - seenY / 2; map[2] = seenX; map[3] = seenY;
+    gl.uniform1f(picture.at('mark'), target ? 1 : 0); gl.uniform1f(picture.at('dark'), extra ? dark : 0);
+    gl.uniform3f(picture.at('torch'), torch ? torch.x / W : .5, torch ? 1 - torch.y / H : .5, torch ? torch.on : 0);
+    gl.uniform4f(picture.at('bend'), bend && !bend.flat ? bend.x / W : .5, bend ? (bend.flat ? -9 : 1 - bend.y / H) : .5, tape && bend ? bend.on * Math.max(0, filled - 2) : 0, newest);
+    const k = tape && clones ? clones.length : 0;
+    gl.uniform1i(picture.at('copies'), k);
+    if (k) gl.uniform4fv(picture.at('clones'), clones.flatMap(c => [c.shift * seenX, c.size, c.on, c.layer]));
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, tape ? reel.past : blank); gl.uniform1i(picture.at('past'), 5);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D_ARRAY, tape ? reel.stills : blank); gl.uniform1i(picture.at('stills'), 6);
     gl.uniform1f(picture.at('time'), performance.now() / 1000 % 1000); gl.uniform1f(picture.at('aspect'), screen);
     ['fine', 'wide', 'plate'].forEach((name, i) => { gl.activeTexture(gl.TEXTURE2 + i); gl.bindTexture(gl.TEXTURE_2D, extra ? small[name].texture : film); gl.uniform1i(picture.at(name), 2 + i); });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -304,13 +416,14 @@ window.createVideoFX = (canvas, video, options) => {
       queue.push([x / W, 1 - y / H, radius, force]);
       calmAt = performance.now() + 4500;
     },
-    hit(power) { glitch = Math.max(glitch, power); },
+    steady: false,                             // true during the flight of cinema mode: no glitches then
+    hit(power) { if (!this.steady) glitch = Math.max(glitch, power); },
     /** The people in the current frame, as black shapes on a clear canvas, lined up with what draw() is about to show. */
     cutout(now, dt, view) {
       if (!stacked || !alive || video.readyState < 2) return null;
       begin(now, dt);
       const w = Math.round(canvas.width * .6), h = Math.round(canvas.height * .6), key = [view.driftX.toFixed(5), view.driftY.toFixed(5), view.zoom, view.focus.toFixed(4), (view.swing || 0).toFixed(5), w, h].join();
-      if (stamp === cutStamp && key === cutKey && !wet && !glitch) return cut;
+      if (stamp === cutStamp && key === cutKey && !wet && !glitch && !view.bend) return cut;
       cutStamp = stamp; cutKey = key; lastLook = '';
       if (cut.width !== w || cut.height !== h) { cut.width = w; cut.height = h; }
       paint(view, w, h, 1);
@@ -318,13 +431,38 @@ window.createVideoFX = (canvas, video, options) => {
       cutPen.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
       return cut;
     },
-    draw(now, dt, view) {
+    draw(now, dt, view, force) {
       if (!alive || video.readyState < 2) return;
       begin(now, dt);
       const look = [stamp, view.driftX.toFixed(5), view.driftY.toFixed(5), view.zoom.toFixed(5), view.focus.toFixed(4), view.boost.toFixed(3), (view.swing || 0).toFixed(5), (view.frozen || 0).toFixed(3)].join();
-      if (!wet && !glitch && !view.chrome && look === lastLook) return;
+      if (!force && !wet && !glitch && !view.chrome && !view.bend && !view.clones && !view.dark && look === lastLook) return;
       lastLook = look;
       paint(view, canvas.width, canvas.height, 0);
     },
+    /** For world.js: the same picture into a texture, with the people as its alpha. */
+    drawTo(target, w, h, now, dt, view) { if (!alive || video.readyState < 2) return; begin(now, dt); paint(view, w, h, 0, target); lastLook = ''; },
+    /** Can this device read colours without waiting? */
+    get glances() { return alive && !(eye ??= openEye()).off; },
+    /** Asks for 24 x 14 averaged colours of the current frame, with the people as alpha. */
+    glance() {
+      if (!this.glances || eye.sync || !loaded) return;
+      gl.useProgram(eye.program.program); gl.bindFramebuffer(gl.FRAMEBUFFER, eye.target); gl.viewport(0, 0, 24, 14);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film); gl.uniform1i(eye.program.at('film'), 0); gl.uniform1f(eye.program.at('share'), share);
+      gl.disable(gl.BLEND); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, eye.buffer); gl.bufferData(gl.PIXEL_PACK_BUFFER, 24 * 14 * 4, gl.STREAM_READ); gl.readPixels(0, 0, 24, 14, gl.RGBA, gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); eye.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+    },
+    /** The colours, once they are there; null until then. */
+    glanced() {
+      if (!alive || !eye?.sync || gl.getSyncParameter(eye.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return null;
+      gl.deleteSync(eye.sync); eye.sync = null;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, eye.buffer); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, eye.px); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      return eye.px;
+    },
+    /** Keeps the last couple of seconds of video while on. False when this device can't. */
+    tape(on, big) { taping = on && alive && thread(big); if (!on) filled = 0; return taping; },
+    /** Keeps the current frame and returns the layer it is in. */
+    keep() { stillAt = (stillAt + 1) % STILLS; if (taping && loaded) record(reel.stills, stillAt); return stillAt; },
+    kit: { gl, build, canFloat, map, canvas, film, plate() { return shrinkFrame(true) ? small.plate.texture : null; }, get alive() { return alive; } },
   };
 };
