@@ -199,9 +199,24 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     ctx.font = `800 ${size}px ${font}`;
     for (const l of visible()) { onLetter(l); ctx.fillText(l.char, 0, 0); }
   }
-  function drawName() {
+  const soft = document.createElement('canvas'), softPen = soft.getContext('2d');
+  soft.width = 96; soft.height = 54;
+  function putBehind(cut, light, amount) {
+    flat();
+    ctx.globalCompositeOperation = 'source-atop';          // only where there is lettering or snow
+    ctx.imageSmoothingQuality = 'high';
+    if (light) { ctx.globalAlpha = .5; ctx.drawImage(light, 0, 0, W, H); }      // the shot's own light falls on the name
+    if (light && amount > .01) {                             // and the people cast a soft shadow on it
+      softPen.globalCompositeOperation = 'copy'; softPen.drawImage(cut, 0, 0, soft.width, soft.height);
+      ctx.globalAlpha = .5 * amount; ctx.drawImage(soft, -W * .012, H * .012, W * 1.024, H * 1.024);
+    }
+    ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = amount;
+    ctx.drawImage(cut, 0, 0, W, H);                         // open the letters up where someone stands in front
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+  }
+  function drawName(which = () => true) {
     ctx.font = `800 ${size}px ${font}`; ctx.lineJoin = 'round';
-    for (const l of visible().sort((a, b) => loose(a) - loose(b))) {
+    for (const l of visible().filter(which).sort((a, b) => loose(a) - loose(b))) {
       onLetter(l);
       const edge = loose(l);
       if (edge > .06) { ctx.strokeStyle = night; ctx.lineWidth = size * .024 * edge; ctx.strokeText(l.char, 0, 0); }
@@ -266,7 +281,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
 
   /** One frame. Returns what the video and the page shading should do. */
-  function frame(now, dt, { want, pointer }) {
+  function frame(now, dt, { want, pointer, cut, light, amount: front = 1 }) {
     const t = now - since;
     const out = { busy: false, zoom: 1, boost: 0, shade: mode === 'live' ? 1 : 0 };
     let wish = want;
@@ -325,7 +340,8 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     // Live. For a moment after a burst the shading eases back in.
     if (done.burst) { const k = clamp((now - since) / 650, 0, 1); out.shade = k; out.boost = GLOW * (1 - k); out.busy = true; if (k === 1) done.burst = false; }
     drawFlakes(false);
-    drawName(); drawPuffs(); drawFlakes(true);
+    if (cut) { drawName(l => !l.held); putBehind(cut, light, front); drawName(l => l.held); } else drawName();
+    drawPuffs(); drawFlakes(true);
     return out;
   }
 

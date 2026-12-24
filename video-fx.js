@@ -1,8 +1,11 @@
 /* Draws the background video through WebGL so it can ripple like water and glitch on the bass.
+   The lower third of the video file is a cutout of the people in the picture above it; scene.js uses it
+   to stand the name behind them.
    createVideoFX returns null when WebGL2 isn't available; the plain <video> underneath then shows instead. */
-window.createVideoFX = (canvas, video) => {
+window.createVideoFX = (canvas, video, options) => {
   'use strict';
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' });
+  const share = options?.share ?? 1, stacked = share < 1;      // share: how much of the file's height is picture; the rest is the cutout
+  const gl = canvas.getContext('webgl2', { alpha: stacked, antialias: false, depth: false, powerPreference: 'high-performance' });
   if (!gl) return null;
 
   const VERTEX = `#version 300 es
@@ -32,8 +35,11 @@ window.createVideoFX = (canvas, video) => {
     in vec2 uv; out vec4 o;
     uniform sampler2D film, water;
     uniform vec2 cover, drift, texel;
-    uniform float zoom, glitch, seed, wet, boost;
+    uniform float zoom, glitch, seed, wet, boost, share, only;
     float rnd(float n) { return fract(sin(n * 127.1 + seed * 311.7) * 43758.5453); }
+    vec2 fold(vec2 q) { return 1. - abs(1. - mod(q, 2.)); }
+    vec3 look(vec2 q) { q = fold(q); return texture(film, vec2(q.x, 1. - share + share * clamp(q.y, .0012, .9988))).rgb; }
+    float person(vec2 q) { q = fold(q); return smoothstep(.1, .9, texture(film, vec2(q.x, (1. - share) * clamp(q.y, .003, .997))).g); }
     void main() {
       vec2 p = uv, slope = vec2(0);
       if (wet > .5) slope = vec2(
@@ -46,7 +52,8 @@ window.createVideoFX = (canvas, video) => {
 
       vec2 q = (p - .5) / zoom * cover + .5 + drift + slope * .13;
       vec2 split = vec2(glitch * .011, 0) + slope * .028;
-      vec3 c = vec3(texture(film, q + split).r, texture(film, q).g, texture(film, q - split).b);
+      if (only > .5) { o = vec4(0, 0, 0, person(q)); return; }
+      vec3 c = vec3(look(q + split).r, look(q).g, look(q - split).b);
 
       c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, .86);
       c = ((c - .5) * 1.05 + .5) * mix(.76, 1., boost);
@@ -111,18 +118,69 @@ window.createVideoFX = (canvas, video) => {
   }
 
   /* ---------- video frames: upload each one once ---------- */
-  let fresh = true, loaded = false;
+  let fresh = true, loaded = false, shown = 0;            // shown: the time of the frame on screen, to the exact frame
   if (video.requestVideoFrameCallback) {
-    const next = () => { fresh = true; video.requestVideoFrameCallback(next); };
+    const next = (_, about) => { fresh = true; shown = about.mediaTime; video.requestVideoFrameCallback(next); };
     video.requestVideoFrameCallback(next);
     video.addEventListener('seeked', () => { fresh = true; });
-  } else video.addEventListener('timeupdate', () => { fresh = true; });
+  } else video.addEventListener('timeupdate', () => { fresh = true; shown = video.currentTime; });
 
   let W = 1, H = 1, glitch = 0, seed = 0, seedAge = 0, alive = true, lastLook = '';
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); alive = false; canvas.hidden = true; });
 
+  const cut = document.createElement('canvas'), cutPen = cut.getContext('2d');
+  let wet = false, begun = -1, stamp = 0, cutStamp = -1, cutKey = '';
+  function begin(now, dt) {                         // once per screen frame: move the water on and take in a new video frame
+    if (begun === now) return;
+    begun = now;
+    wet = waterOn && pools.length > 0 && now < calmAt;
+    glitch = glitch > .02 ? glitch * Math.exp(-dt / 110) : 0;
+    seedAge += dt;
+    if (seedAge > 55) { seed = Math.random(); seedAge = 0; }
+    if (wet) {
+      owed = Math.min(owed + dt, 34);
+      while (owed >= 8.33) { stepWater(); owed -= 8.33; }
+    }
+    if (fresh || !loaded) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      fresh = false; loaded = true; stamp++;
+    }
+  }
+  const crop = { x: 0, wide: 1 };                   // the part of the frame's width that is on screen
+  function paint({ driftX, driftY, zoom, boost = 0, focus = .5 }, w, h, only) {
+    const screen = W / H, frame = video.videoWidth / (video.videoHeight * share) || screen;
+    crop.wide = Math.min(1, screen / frame) / zoom;
+    const spare = (1 - crop.wide) / 2 - .015;       // on narrow screens, follow the person instead of the middle of the frame
+    if (spare > .15) driftX += Math.max(-spare, Math.min(spare, focus - .5));
+    crop.x = .5 + driftX - crop.wide / 2;
+    gl.useProgram(picture.program);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film);
+    gl.uniform1i(picture.at('film'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, pools.length ? pools[0].texture : film);
+    gl.uniform1i(picture.at('water'), 1);
+    gl.uniform2f(picture.at('texel'), 1 / (poolW || 1), 1 / (poolH || 1));
+    gl.uniform2f(picture.at('cover'), Math.min(1, screen / frame), Math.min(1, frame / screen));
+    gl.uniform2f(picture.at('drift'), driftX, driftY);
+    gl.uniform1f(picture.at('zoom'), zoom);
+    gl.uniform1f(picture.at('glitch'), glitch);
+    gl.uniform1f(picture.at('seed'), seed);
+    gl.uniform1f(picture.at('wet'), wet ? 1 : 0);
+    gl.uniform1f(picture.at('boost'), boost);
+    gl.uniform1f(picture.at('share'), share);
+    gl.uniform1f(picture.at('only'), only);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
   return {
     get ready() { return loaded && alive; },
+    get crop() { return crop; },
+    /** Takes in the newest video frame and returns its time in seconds. */
+    look(now, dt) { if (alive && video.readyState >= 2) begin(now, dt); return shown; },
     set water(on) { waterOn = on && canFloat; queue.length = 0; },
     resize(w, h, scale) {
       const aspect = w / h, was = W / H;
@@ -138,44 +196,26 @@ window.createVideoFX = (canvas, video) => {
       calmAt = performance.now() + 4500;
     },
     hit(power) { glitch = Math.max(glitch, power); },
-    draw(now, dt, { driftX, driftY, zoom, boost }) {
+    /** The people in the current frame, as black shapes on a clear canvas, lined up with what draw() is about to show. */
+    cutout(now, dt, view) {
+      if (!stacked || !alive || video.readyState < 2) return null;
+      begin(now, dt);
+      const w = Math.round(canvas.width * .6), h = Math.round(canvas.height * .6), key = [view.driftX.toFixed(5), view.driftY.toFixed(5), view.zoom, view.focus.toFixed(4), w, h].join();
+      if (stamp === cutStamp && key === cutKey && !wet && !glitch) return cut;
+      cutStamp = stamp; cutKey = key; lastLook = '';
+      if (cut.width !== w || cut.height !== h) { cut.width = w; cut.height = h; }
+      paint(view, w, h, 1);
+      cutPen.globalCompositeOperation = 'copy';
+      cutPen.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
+      return cut;
+    },
+    draw(now, dt, view) {
       if (!alive || video.readyState < 2) return;
-      const wet = waterOn && pools.length > 0 && now < calmAt;
-      glitch = glitch > .02 ? glitch * Math.exp(-dt / 110) : 0;
-      seedAge += dt;
-      if (seedAge > 55) { seed = Math.random(); seedAge = 0; }
-
-      const look = [driftX.toFixed(5), driftY.toFixed(5), zoom.toFixed(5), boost.toFixed(3)].join();
-      if (!fresh && !wet && !glitch && look === lastLook) return;
+      begin(now, dt);
+      const look = [stamp, view.driftX.toFixed(5), view.driftY.toFixed(5), view.zoom.toFixed(5), view.focus.toFixed(4), view.boost.toFixed(3)].join();
+      if (!wet && !glitch && look === lastLook) return;
       lastLook = look;
-
-      if (wet) {
-        owed = Math.min(owed + dt, 34);
-        while (owed >= 8.33) { stepWater(); owed -= 8.33; }
-      }
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, film);
-      if (fresh || !loaded) {
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        fresh = false; loaded = true;
-      }
-      const screen = W / H, frame = video.videoWidth / video.videoHeight || screen;
-      gl.useProgram(picture.program);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.uniform1i(picture.at('film'), 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, pools.length ? pools[0].texture : film);
-      gl.uniform1i(picture.at('water'), 1);
-      gl.uniform2f(picture.at('texel'), 1 / (poolW || 1), 1 / (poolH || 1));
-      gl.uniform2f(picture.at('cover'), Math.min(1, screen / frame), Math.min(1, frame / screen));
-      gl.uniform2f(picture.at('drift'), driftX, driftY);
-      gl.uniform1f(picture.at('zoom'), zoom);
-      gl.uniform1f(picture.at('glitch'), glitch);
-      gl.uniform1f(picture.at('seed'), seed);
-      gl.uniform1f(picture.at('wet'), wet ? 1 : 0);
-      gl.uniform1f(picture.at('boost'), boost);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      paint(view, canvas.width, canvas.height, 0);
     },
   };
 };

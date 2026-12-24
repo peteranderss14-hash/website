@@ -20,7 +20,8 @@
   const say = text => { $('status').textContent = text; };
 
   const scene = createScene($('scene'), { name: NAME, font: 'Syne, sans-serif' });
-  const film = window.createVideoFX ? createVideoFX($('film'), video) : null;
+  const SHARE = 2 / 3;                         // the picture fills the top two thirds of the video file, the cutout the rest
+  const film = window.createVideoFX ? createVideoFX($('film'), video, { share: SHARE }) : null;
 
   /* ---------- reduced motion ----------
      Respected by default, but plenty of people switch Windows animations off for speed,
@@ -161,7 +162,7 @@
     if (now - sampledAt < 320 || video.readyState < 2) return;
     sampledAt = now;
     let px;
-    try { swatch.drawImage(video, 0, 0, 24, 14); px = swatch.getImageData(0, 0, 24, 14).data; } catch { return; }
+    try { swatch.drawImage(video, 0, 0, video.videoWidth, video.videoHeight * SHARE, 0, 0, 24, 14); px = swatch.getImageData(0, 0, 24, 14).data; } catch { return; }
     const hues = new Float32Array(18); let vivid = 0;
     for (let i = 0; i < px.length; i += 4) {
       const r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255, hi = Math.max(r, g, b), d = hi - Math.min(r, g, b);
@@ -295,6 +296,36 @@
   }
   for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, stir, { passive: true });
 
+  /* ---------- what the current shot needs: levels come from shots.js, which tools/make-cutout.py writes ---------- */
+  const { shots, focus: track, every } = window.SHOTS || { shots: [[0, 15]], focus: [50], every: 1 };
+  let shot = 0, front = 1;
+  function direct(time, dt) {
+    const n = Math.round(time * 24), was = shot;
+    if (n < shots[shot][0]) shot = 0;
+    while (shot + 1 < shots.length && n >= shots[shot + 1][0]) shot++;
+    // Someone filling the screen would hide the whole name, so in those shots it steps out in front.
+    const tall = innerWidth < innerHeight, low = body.classList.contains('cinema');
+    const goal = shots[shot][1] >> ((tall ? 2 : 0) + (low ? 1 : 0)) & 1;
+    front = shot === was ? front + (goal - front) * (1 - Math.exp(-dt / 160)) : goal;      // at a cut it changes with the picture
+    const first = Math.ceil(shots[shot][0] / every), final = Math.max(first, Math.floor(((shots[shot + 1]?.[0] ?? track.length * every) - 1) / every));
+    const p = clamp(n / every, first, final), i = Math.floor(p), next = Math.min(i + 1, final);
+    return (track[i] + (track[next] - track[i]) * (p - i)) / 100;
+  }
+
+  /* ---------- the light in the current shot, as a tiny blurred picture ---------- */
+  const lamp = document.createElement('canvas'), lampPen = lamp.getContext('2d');
+  lamp.width = 24; lamp.height = 14;
+  let lampAt = -1;
+  function shotLight() {
+    if (video.currentTime === lampAt) return lamp;
+    lampAt = video.currentTime;
+    lampPen.globalCompositeOperation = 'source-over'; lampPen.globalAlpha = .35;      // eases between frames, so cuts don't flicker
+    lampPen.drawImage(video, clamp(film.crop.x, 0, 1) * video.videoWidth, 0, Math.min(1, film.crop.wide) * video.videoWidth, video.videoHeight * SHARE, 0, 0, 24, 14);
+    lampPen.globalAlpha = .22; lampPen.globalCompositeOperation = 'color-dodge'; lampPen.fillStyle = '#8a8a8a'; lampPen.fillRect(0, 0, 24, 14);
+    lampPen.globalAlpha = 1;
+    return lamp;
+  }
+
   /* ---------- one loop for everything that moves; it sleeps when nothing does ---------- */
   let frame = 0, last = 0, shade = -1, cinemaShade = 0;
   const idle = (i, l) => {                     // before entering: a slow swell, and letters rise to meet the cursor
@@ -311,14 +342,16 @@
       else { head += dt / 1000; const off = real - head; head = Math.abs(off) > .25 ? real : head + off * .08; }
     }
     listen(now);
-    const s = scene.frame(now, dt, { want: entered ? music : idle, pointer });
-    pointer.speed *= Math.exp(-dt / 90);
-
     const k = 1 - Math.exp(-dt / 260);
     drift.x += (aim.x - drift.x) * k; drift.y += (aim.y - drift.y) * k;
     const drifting = Math.abs(aim.x - drift.x) + Math.abs(aim.y - drift.y) > .002;
+    const view = { driftX: drift.x * .014, driftY: -drift.y * .014, zoom: 1.06, focus: .5 };
+    if (film && !calm) view.focus = direct(film.look(now, dt), dt);
+    const cut = film && !calm && scene.mode === 'live' ? film.cutout(now, dt, view) : null;
+    const s = scene.frame(now, dt, { want: entered ? music : idle, pointer, cut, light: cut && quality ? shotLight() : null, amount: front });
+    pointer.speed *= Math.exp(-dt / 90);
     if (film && !calm) {
-      film.draw(now, dt, { driftX: drift.x * .014, driftY: -drift.y * .014, zoom: 1.06 * s.zoom, boost: s.boost });
+      film.draw(now, dt, { ...view, zoom: 1.06 * s.zoom, boost: s.boost });
       if (film.ready && $('film').hidden) { $('film').hidden = false; document.querySelector('.stage').classList.add('drawn'); }
     }
     cinemaShade += ((body.classList.contains('cinema') ? .45 : 0) - cinemaShade) * (1 - Math.exp(-dt / 600));
@@ -360,6 +393,7 @@
     let at = place();
     if (Math.abs(h1.offsetHeight - .72 * at.size * +css.getPropertyValue('--rest')) > 1) { h1.style.setProperty('--size', at.size + 'px'); at = place(); }
     scene.setReach(h1.getBoundingClientRect().bottom - document.querySelector('.top').getBoundingClientRect().bottom - 12);
+    root.style.setProperty('--floor', h1.getBoundingClientRect().bottom + 'px');
     root.style.setProperty('--name-top', at.top + 'px'); root.style.setProperty('--name-bottom', at.bottom + 'px');
     film?.resize(w, h, Math.min(devicePixelRatio || 1, 1.5, 1920 / w) * [.6, .85, 1][quality]);
 
