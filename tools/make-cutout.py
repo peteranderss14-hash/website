@@ -7,7 +7,7 @@ people are, so phones can follow them.
   python tools/make-cutout.py SOURCE START SECONDS WORKDIR MODEL [EXTRA] [--shots-only]
 
 MODEL is rvm_resnet50_fp32.torchscript from github.com/PeterL1n/RobustVideoMatting (release v1.0.0).
-EXTRA is an optional folder of masks named by frame, 0000.png on, added to the cutout: things that aren't people.
+EXTRA is an optional folder of masks named by frame, 0000.png on, added to the cutout: things that aren't people. track-objects.py makes them.
 The shot list is saved as WORKDIR/shots.json. Cuts hidden in a blurry whip-pan can be missed: add them there, delete
 WORKDIR/people.npy, and run it again.
 --shots-only rewrites shots.js without encoding the video again.
@@ -136,7 +136,9 @@ with open(f'{site}/shots.js', 'w', encoding='utf8', newline='\n') as f:
 say('shots.js written;', ', '.join(f'{label} {sum((b - a) for (a, b), r in zip(shots, rows) if r[1] >> k & 1) / n:.0%}' for k, label in enumerate(['normal', 'cinema', 'phone', 'phone cinema'])), 'of the video has the name behind')
 
 if '--shots-only' in sys.argv: sys.exit()
-common = ['-filter_complex', '[0:v]scale=1920:1080,setsar=1,fps=24,setpts=PTS-STARTPTS,format=yuv420p[a];[1:v]fps=24,setsar=1,setpts=PTS-STARTPTS[b];[a][b]vstack=shortest=1,settb=1/24,setpts=N[v]', '-r', '24', '-map', '[v]', '-an', '-frames:v', str(n), '-c:v', 'libx264', '-preset', 'slow', '-b:v', '2400k', '-maxrate', '5500k', '-bufsize', '11000k', '-g', '96', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-passlogfile', f'{work}/pass']
+# Both halves say which colours they use. Otherwise ffmpeg converts the picture on the way and it comes out 3% darker.
+BT709 = 'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709'
+common = ['-filter_complex', f'[0:v]scale=1920:1080,setsar=1,fps=24,setpts=PTS-STARTPTS,format=yuv420p,{BT709}[a];[1:v]fps=24,setsar=1,setpts=PTS-STARTPTS,{BT709}[b];[a][b]vstack=shortest=1,settb=1/24,setpts=N,{BT709}[v]', '-r', '24', '-map', '[v]', '-an', '-frames:v', str(n), '-c:v', 'libx264', '-preset', 'slow', '-b:v', '2400k', '-maxrate', '5500k', '-bufsize', '11000k', '-g', '96', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-passlogfile', f'{work}/pass']
 for k in (1, 2):
     subprocess.run(['ffmpeg', '-v', 'error', '-y', *clip, '-i', f'{work}/cutout.mkv', *common, '-pass', str(k), *(['-f', 'null', '-'] if k == 1 else ['-movflags', '+faststart', f'{site}/background-cutout.mp4'])], check=True)
     say('encode pass', k)

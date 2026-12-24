@@ -201,11 +201,11 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
   const soft = document.createElement('canvas'), softPen = soft.getContext('2d');
   soft.width = 96; soft.height = 54;
-  function putBehind(cut, light, amount) {
+  function putBehind(cut, light, amount, tint = .5) {
     flat();
     ctx.globalCompositeOperation = 'source-atop';          // only where there is lettering or snow
     ctx.imageSmoothingQuality = 'high';
-    if (light) { ctx.globalAlpha = .5; ctx.drawImage(light, 0, 0, W, H); }      // the shot's own light falls on the name
+    if (light) { ctx.globalAlpha = tint; ctx.drawImage(light, 0, 0, W, H); }      // the shot's own light falls on the name
     if (light && amount > .01) {                             // and the people cast a soft shadow on it
       softPen.globalCompositeOperation = 'copy'; softPen.drawImage(cut, 0, 0, soft.width, soft.height);
       ctx.globalAlpha = .5 * amount; ctx.drawImage(soft, -W * .012, H * .012, W * 1.024, H * 1.024);
@@ -281,7 +281,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
 
   /** One frame. Returns what the video and the page shading should do. */
-  function frame(now, dt, { want, pointer, cut, light, amount: front = 1 }) {
+  function frame(now, dt, { want, pointer, cut, light, amount: front = 1, glass }) {
     const t = now - since;
     const out = { busy: false, zoom: 1, boost: 0, shade: mode === 'live' ? 1 : 0 };
     let wish = want;
@@ -340,7 +340,10 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     // Live. For a moment after a burst the shading eases back in.
     if (done.burst) { const k = clamp((now - since) / 650, 0, 1); out.shade = k; out.boost = GLOW * (1 - k); out.busy = true; if (k === 1) done.burst = false; }
     drawFlakes(false);
-    if (cut) { drawName(l => !l.held); putBehind(cut, light, front); drawName(l => l.held); } else drawName();
+    if (glass) {                                  // the lettering is chrome, or in pieces: some behind the people, some in front
+      const put = part => { const c = glass.draw(part); if (c) { flat(); ctx.drawImage(c, 0, 0, W, H); } };
+      put('back'); if (cut) putBehind(cut, light, front, glass.tint); put('front'); flat();
+    } else if (cut) { drawName(l => !l.held); putBehind(cut, light, front); drawName(l => l.held); } else drawName();
     drawPuffs(); drawFlakes(true);
     return out;
   }
@@ -367,6 +370,14 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
 
   return {
     letters, foot, measure, setReach, frame, letterAt, grab, drag, release, shake,
+    get size() { return size; },
+    /** The band of the page the lettering can reach, for shatter.js. */
+    room() { const low = foot(letters[0]) + pad * 1.5, high = low - TALL * size * (rest + reach) - pad * 4; return { y: high, h: low - high }; },
+    /** Draws the bare lettering on another canvas, k pixels per page pixel, starting at height y. */
+    stencil(pen, k, y) {
+      pen.font = `800 ${size}px ${font}`; pen.fillStyle = '#fff';
+      for (const l of visible()) { pen.setTransform(k, 0, -l.lean * l.tall * k, l.tall * k, l.x * k, (foot(l) - y) * k); pen.fillText(l.char, 0, 0); }
+    },
     get mode() { return mode; },
     set sunk(on) { if (on !== sunk) { sunk = on; sunkSince = performance.now(); } },
     set still(on) { still = on; if (on) { puffs = []; letters.forEach(l => l.snow?.fill(0)); } },

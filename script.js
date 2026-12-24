@@ -22,6 +22,7 @@
   const scene = createScene($('scene'), { name: NAME, font: 'Syne, sans-serif' });
   const SHARE = 2 / 3;                         // the picture fills the top two thirds of the video file, the cutout the rest
   const film = window.createVideoFX ? createVideoFX($('film'), video, { share: SHARE }) : null;
+  const glass = film && window.createShatter ? createShatter(video) : null;
 
   /* ---------- reduced motion ----------
      Respected by default, but plenty of people switch Windows animations off for speed,
@@ -48,7 +49,7 @@
   const FPS = window.LEVELS ? LEVELS.fps : 15;
   const levels = TRACKS.map((_, i) => {
     const t = window.LEVELS && LEVELS.tracks[i];
-    return { peaks: t ? decode(t.peaks) : new Float32Array(160).fill(.4), bands: decode(t && t.bands), hits: t && t.hits || [] };
+    return { peaks: t ? decode(t.peaks) : new Float32Array(160).fill(.4), bands: decode(t && t.bands), hits: t && t.hits || [], beats: (t && t.beats || []).map(ms => ms / 1000), drops: t && t.drops || [] };
   });
   const bandAt = (bands, letter, t) => {
     const f = Math.max(0, t * FPS), a = Math.floor(f), k = f - a;
@@ -209,7 +210,7 @@
   }
 
   /* ---------- the beat: every bass hit moves the snow, the water and the picture together ---------- */
-  let heard = 0, glitchedAt = 0;
+  let heard = 0, glitchedAt = 0, punch = 0;
   function listen(now) {
     const hits = levels[index].hits;
     if (!sounding() || calm || scene.mode !== 'live') { heard = head; return; }
@@ -226,7 +227,8 @@
         scene.shake(l, clamp(loud * power * .9, 0, 1));
         film?.drop(l.x + l.wide / 2, scene.foot(l), .045, .16 * loud * power);
       });
-      if (power > .72 && now - glitchedAt > 1700) { glitchedAt = now; film?.hit(.35 + .5 * power); }
+      const cutSoon = plan && plan.beat - head < .9;        // leave the picture alone just before a cut lands
+      if (power > .72 && !cutSoon && now - glitchedAt > 1700) { glitchedAt = now; film?.hit(.35 + .5 * power); }
     }
     heard = head;
   }
@@ -242,6 +244,7 @@
   const onControl = target => !!target.closest?.('button, a, input');
   let held = null;
   addEventListener('pointermove', e => {
+    if (e.clientX === pointer.x && e.clientY === pointer.y) return;      // browsers also report a move when the page changes under a still mouse
     stir();
     if (calm) return;
     const now = performance.now(), dt = clamp(now - pointer.at, 4, 60), dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
@@ -257,7 +260,7 @@
     wake();
   }, { passive: true });
   $('main').addEventListener('pointerdown', e => {
-    if (e.button || calm || onControl(e.target)) return;
+    if (e.button || calm || drop || onControl(e.target)) return;
     const l = scene.letterAt(e.clientX, e.clientY);
     if (l) {
       held = l; scene.grab(l, e.clientX, e.clientY);
@@ -266,6 +269,7 @@
     } else film?.drop(e.clientX, e.clientY, .05, .55);
     wake();
   });
+  $('main').addEventListener('dblclick', e => { if (!onControl(e.target) && scene.letterAt(e.clientX, e.clientY)) shatterNow(); });
   function letGo() {
     if (!held) return;
     const l = held, force = scene.release(l);
@@ -296,13 +300,101 @@
   }
   for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, stir, { passive: true });
 
+  /* ---------- cuts on the beat: the video runs a touch faster or slower, so its next cut lands on a beat of the song ---------- */
+  let plan = null, speed = 1, bentAt = 0;
+  function setSpeed(x, now) {
+    if (Math.abs(x - speed) < .004) return;
+    speed = x; bentAt = now;
+    try { video.playbackRate = x; } catch { /* this browser wants normal speed */ }
+  }
+  function nextCut(at) {
+    const beats = levels[index].beats, i = shots.findIndex(s => s[0] / 24 > at + .45);      // cuts closer than that flash by as a group
+    const cut = i < 0 ? video.duration : shots[i][0] / 24, left = cut - at;
+    let best = null;
+    for (const [slowest, fastest] of [[.8, 1.27], [.66, 1.5]]) {
+      for (let k = 0; k < beats.length * 2 - 1; k++) {
+        const b = k >> 1, beat = k & 1 ? (beats[b] + beats[b + 1]) / 2 : beats[b], rate = left / (beat - head);
+        if (beat <= head || rate > fastest) continue;
+        if (rate < slowest) break;
+        // Bars beat half bars, half bars beat single beats, and a small change of speed beats a big one.
+        const weight = levels[index].drops.includes(b) && !(k & 1) ? -.15 : k & 1 ? .16 : [0, .07, .035, .07][b % 4], cost = weight + Math.abs(Math.log(rate));
+        if (!best || cost < best.cost) best = { cut, beat, cost, weight: 1 - weight * 4, from: at, since: head };
+      }
+      if (best) break;
+    }
+    return best || { cut, beat: head + left, weight: 0, from: at, since: head };
+  }
+  function steer(now) {
+    const at = video.currentTime;
+    if (!sounding() || calm || video.paused || video.seeking || !levels[index].beats.length || !(video.duration > 0)) { plan = null; setSpeed(1, now); return; }
+    if (plan && (at >= plan.cut || at < plan.from - .1 || head > plan.beat + .06 || head < plan.since - .1)) plan = null;      // it landed, or someone jumped
+    if (!plan) { plan = nextCut(at); bentAt = -1e4; }
+    const left = plan.cut - at, wait = plan.beat - head;
+    // Browsers drift a little, so check again on the way there. Not right before the cut: a change needs a moment to take hold.
+    if (wait > .12 && now - bentAt > 300 && Math.abs(left / speed - wait) > .008) setSpeed(clamp(left / wait, .6, 1.6), now);
+  }
+  function landed(now) {                       // the picture just cut: push in on it, harder on the first beat of a bar
+    if (!plan || !sounding() || calm || Math.abs(plan.beat - head) > .1) return;
+    punch = Math.max(punch, .35 + .65 * plan.weight);
+    if (plan.weight > .8 && !drop && now - glitchedAt > 900) { glitchedAt = now; film?.hit(.55); }
+    thump = Math.max(thump, .8 * plan.weight);
+  }
+
+  /* ---------- the drop: chrome for two beats, in pieces for a bar, back together on the first beat of the next one ---------- */
+  let drop = null;
+  function schedule(from, hit, back, gone) {
+    letGo();
+    glass.plan(scene, quality === 2 ? 17 : 10);
+    scene.letters.forEach(l => { scene.shake(l, 1); });
+    drop = { from, hit, back, gone, song: index, broken: false, whole: false, last: head, flash: 0 };
+  }
+  function shatterNow() {                      // double-click the name: break it on the next beat
+    const { beats } = levels[index], b = beats.findIndex(x => x > head + .3);
+    if (glass && !drop && sounding() && !calm && quality && scene.mode === 'live' && b > 0 && b + 8 < beats.length) schedule(head, beats[b], beats[b + 4], beats[b + 8]);
+  }
+  function watchDrop(dt) {
+    if (!glass) return null;
+    const { beats, drops } = levels[index];
+    if (!drop && sounding() && !calm && quality && scene.mode === 'live') {
+      const d = drops.find(d => beats[d + 8] && head >= beats[d - 2] && head < beats[d - 1]);
+      if (d) schedule(beats[d - 2], beats[d], beats[d + 4], beats[d + 8]);
+    }
+    if (!drop) return null;
+    if (drop.song !== index || switching || calm || scene.mode !== 'live' || !glass.ready || head < drop.last - .3 || head > drop.last + 1 || head >= drop.gone) { drop = null; glass.clear(); return null; }
+    drop.last = head;
+    scene.letters.forEach(l => l.snow.fill(0));
+    if (!drop.broken && head >= drop.hit) {
+      drop.broken = true; drop.flash = 1; punch = 2.1;
+      glass.shatter(quality === 2 ? 110 : 45); film.hit(1); glitchedAt = performance.now();
+      for (let i = 0; i < 7; i++) film.drop(innerWidth * (.14 + .12 * i), scene.foot(scene.letters[i % scene.letters.length]) - 60, .07, .55);
+    }
+    if (!drop.whole && head >= drop.back) {
+      drop.whole = true; glass.sweep(); drop.flash = .75; punch = 1.5; thump = 1;
+      film.hit(.6); scene.letters.forEach(l => film.drop(l.x + l.wide / 2, scene.foot(l), .05, .4));
+    }
+    drop.flash = drop.flash > .01 ? drop.flash * Math.exp(-dt / 90) : 0;
+    const lead = clamp((head - drop.from) / (drop.hit - drop.from), 0, 1), cool = clamp((head - mixTime(drop.back, drop.gone, .5)) / ((drop.gone - drop.back) * .5), 0, 1);
+    const t = drop.whole ? 0 : Math.max(0, head - drop.hit);
+    glass.tint = .5 - .36 * Math.min(1, lead * 1.4) * (1 - cool);
+    glass.update(scene, SHARE, t, drop.back - drop.hit, { wipe: drop.whole ? 1.1 - 1.2 * cool : -.1 + 1.25 * Math.min(1, lead * 1.7), crack: drop.broken ? (drop.whole ? drop.flash : .25) : Math.max(0, lead - .45) * 1.8, flash: drop.flash * .8 });
+    return glass;
+  }
+  const mixTime = (a, b, k) => a + (b - a) * k;
+  /** While chrome, the letters rise together and stand still, so the pieces fit when they come back. */
+  const standing = (i, l) => {
+    const free = music(i, l);
+    if (drop.whole) return free + (.9 - free) * clamp(1 - (head - drop.back) / .25, 0, 1);
+    return free + (.9 - free) * clamp((head - drop.from) / (drop.hit - drop.from) * 1.5, 0, 1);
+  };
+
   /* ---------- what the current shot needs: levels come from shots.js, which tools/make-cutout.py writes ---------- */
   const { shots, focus: track, every } = window.SHOTS || { shots: [[0, 15]], focus: [50], every: 1 };
   let shot = 0, front = 1;
-  function direct(time, dt) {
+  function direct(time, now, dt) {
     const n = Math.round(time * 24), was = shot;
     if (n < shots[shot][0]) shot = 0;
     while (shot + 1 < shots.length && n >= shots[shot + 1][0]) shot++;
+    if (shot !== was) landed(now);
     // Someone filling the screen would hide the whole name, so in those shots it steps out in front.
     const tall = innerWidth < innerHeight, low = body.classList.contains('cinema');
     const goal = shots[shot][1] >> ((tall ? 2 : 0) + (low ? 1 : 0)) & 1;
@@ -346,12 +438,16 @@
     drift.x += (aim.x - drift.x) * k; drift.y += (aim.y - drift.y) * k;
     const drifting = Math.abs(aim.x - drift.x) + Math.abs(aim.y - drift.y) > .002;
     const view = { driftX: drift.x * .014, driftY: -drift.y * .014, zoom: 1.06, focus: .5 };
-    if (film && !calm) view.focus = direct(film.look(now, dt), dt);
+    if (film && !calm) view.focus = direct(film.look(now, dt), now, dt);
+    steer(now);
+    punch = punch > .004 ? punch * Math.exp(-dt / 170) : 0;
+    view.zoom = 1.06 * (1 + .045 * punch);
     const cut = film && !calm && scene.mode === 'live' ? film.cutout(now, dt, view) : null;
-    const s = scene.frame(now, dt, { want: entered ? music : idle, pointer, cut, light: cut && quality ? shotLight() : null, amount: front });
+    const broken = watchDrop(dt);
+    const s = scene.frame(now, dt, { want: drop ? standing : entered ? music : idle, glass: broken, pointer, cut, light: cut && quality ? shotLight() : null, amount: front });
     pointer.speed *= Math.exp(-dt / 90);
     if (film && !calm) {
-      film.draw(now, dt, { ...view, zoom: 1.06 * s.zoom, boost: s.boost });
+      film.draw(now, dt, { ...view, zoom: view.zoom * s.zoom, boost: s.boost + .1 * punch });
       if (film.ready && $('film').hidden) { $('film').hidden = false; document.querySelector('.stage').classList.add('drawn'); }
     }
     cinemaShade += ((body.classList.contains('cinema') ? .45 : 0) - cinemaShade) * (1 - Math.exp(-dt / 600));
@@ -395,6 +491,7 @@
     scene.setReach(h1.getBoundingClientRect().bottom - document.querySelector('.top').getBoundingClientRect().bottom - 12);
     root.style.setProperty('--floor', h1.getBoundingClientRect().bottom + 'px');
     root.style.setProperty('--name-top', at.top + 'px'); root.style.setProperty('--name-bottom', at.bottom + 'px');
+    glass?.resize(w, h, Math.min(devicePixelRatio || 1, w < 820 ? 2 : quality === 2 ? 1.5 : 1.25, 2048 / w));
     film?.resize(w, h, Math.min(devicePixelRatio || 1, 1.5, 1920 / w) * [.6, .85, 1][quality]);
 
     W = canvas.clientWidth; H = canvas.clientHeight;
