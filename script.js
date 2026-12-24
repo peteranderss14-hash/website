@@ -8,8 +8,8 @@
     { artist: 'Yeat & Summrs', title: "Can't Get That", src: 'track-03-yeat-summrs-cant-get-that.mp3' },
   ];
   const NAME = 'madison';
-  // Live Discord status. Join discord.gg/lanyard, then paste your numeric Discord user ID here.
-  const DISCORD_ID = '';
+  // Live Discord status through lanyard.rest. Needs this account to stay in discord.gg/lanyard; leave empty to hide it.
+  const DISCORD_ID = '1267110208484937792';
   const CINEMA_AFTER = 5000;
 
   const $ = id => document.getElementById(id);
