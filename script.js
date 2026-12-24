@@ -10,7 +10,7 @@
   const NAME = 'madison';
   // Live Discord status through lanyard.rest. Needs this account to stay in discord.gg/lanyard; leave empty to hide it.
   const DISCORD_ID = '1267110208484937792';
-  const CINEMA_AFTER = 5000;
+  const CINEMA_AFTER = 15000;
 
   const $ = id => document.getElementById(id);
   const root = document.documentElement, body = document.body;
@@ -57,6 +57,7 @@
 
   /* ---------- state ---------- */
   let index = 0, entered = false;
+  let picture = 'avatar-madisonbeer.jpg';     // replaced by the Discord one as soon as it loads
   let playing = false;     // what the visitor asked for; the audio element follows
   let switching = false, token = 0;
   let level = .65, gain = 1, fadeTimer = 0;
@@ -132,13 +133,14 @@
     say('');
     morphFrom = shown.slice(); morphStart = performance.now();
     if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
-      title: t.title, artist: t.artist, artwork: [{ src: 'avatar-madisonbeer.jpg', type: 'image/jpeg' }],
+      title: t.title, artist: t.artist, artwork: [{ src: picture }],
     });
   }
   function showState() {
     body.classList.toggle('playing', playing);
     $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
-    stir(); wake();
+    if (!playing) stir();                      // a pause brings the controls back; the next song starting doesn't
+    wake();
   }
   let lastSecond = '';
   function showTime() {
@@ -221,7 +223,7 @@
         const loud = bandAt(levels[index].bands, k, at + .03);
         if (loud * power < .42) return;
         scene.shake(l, clamp(loud * power * .9, 0, 1));
-        film?.drop(l.x + l.wide / 2, scene.ground, .045, .16 * loud * power);
+        film?.drop(l.x + l.wide / 2, scene.foot(l), .045, .16 * loud * power);
       });
       if (power > .72 && now - glitchedAt > 1700) { glitchedAt = now; film?.hit(.35 + .5 * power); }
     }
@@ -267,7 +269,7 @@
     if (!held) return;
     const l = held, force = scene.release(l);
     held = null; body.classList.remove('holding', 'over-letter');
-    film?.drop(l.x + l.wide / 2, scene.ground - 40, .07, .7 * force);
+    film?.drop(l.x + l.wide / 2, scene.foot(l) - 40, .07, .7 * force);
     if (force > .75) film?.hit(.45);
     wake();
   }
@@ -275,13 +277,21 @@
 
   /* ---------- cinema mode ---------- */
   let idleTimer = 0;
+  function cinema(on) {
+    if (body.classList.contains('cinema') === on) return;
+    body.classList.toggle('cinema', on);
+    scene.sunk = on;
+    wake();
+  }
   function stir() {
-    if (body.classList.contains('cinema')) body.classList.remove('cinema');
+    cinema(false);
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      const busy = held || document.querySelector('.foot:hover .player:hover, .links :is(a, button):hover, :focus-visible');
-      if (entered && playing && !calm && !busy) body.classList.add('cinema');
-    }, CINEMA_AFTER);
+    idleTimer = setTimeout(settleIn, CINEMA_AFTER);
+  }
+  function settleIn() {
+    // Not while a letter is held; look again later. Any key, click or mouse move brings the controls back.
+    if (entered && playing && !calm && !held) cinema(true);
+    else idleTimer = setTimeout(settleIn, CINEMA_AFTER);
   }
   for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, stir, { passive: true });
 
@@ -371,6 +381,7 @@
     $('main').inert = false;
     video.play().catch(() => {});
     start(1600);
+    stir();                                    // the wait for cinema mode starts from here
     scene.enter(performance.now(), () => burst(innerWidth / 2, innerHeight / 2));
     $('play').focus({ preventScroll: true });
   };
@@ -418,11 +429,32 @@
     on('seekto', d => jump(d.seekTime));
   }
 
-  /* ---------- live Discord status, through lanyard.rest ---------- */
+  /* ---------- live Discord status and picture, through lanyard.rest ---------- */
+  function showPicture(url) {
+    if (url === picture) return;
+    const next = new Image();                  // load it first, so a failed download keeps the current picture
+    next.onload = () => {
+      picture = url;
+      const img = document.querySelector('.who img');
+      const swap = () => { img.src = url; img.style.opacity = ''; };
+      if (entered && !calm) { img.style.opacity = 0; setTimeout(swap, 260); } else swap();
+      document.querySelector('link[rel=icon]').href = url;
+      if ('mediaSession' in navigator && navigator.mediaSession.metadata) navigator.mediaSession.metadata.artwork = [{ src: url }];
+      store.set('picture', url);
+    };
+    next.onerror = () => { if (store.get('picture') === url) store.set('picture', ''); };
+    next.src = url;
+  }
+  function discordPicture(hash) {
+    if (!/^(a_)?[0-9a-f]{32}$/.test(hash || '')) return '';
+    const moving = hash.startsWith('a_') && !calm;
+    return `https://cdn.discordapp.com/avatars/${DISCORD_ID}/${hash}.${moving ? 'gif' : 'png'}?size=256`;
+  }
   async function showPresence() {
     if (document.hidden) return;
     try {
       const { data } = await (await fetch('https://api.lanyard.rest/v1/users/' + DISCORD_ID)).json();
+      showPicture(discordPicture(data.discord_user.avatar) || 'avatar-madisonbeer.jpg');
       const game = data.activities.find(a => a.type === 0), state = data.discord_status;
       const text = data.listening_to_spotify && data.spotify ? 'listening to ' + data.spotify.song : game ? 'playing ' + game.name : { online: 'online', idle: 'away', dnd: 'do not disturb' }[state] || 'offline';
       $('presence').textContent = text;
@@ -430,9 +462,13 @@
       $('presence').hidden = false;
     } catch { $('presence').hidden = true; }
   }
-  if (/^\d{15,21}$/.test(DISCORD_ID)) { showPresence(); setInterval(showPresence, 30000); }
 
   select(0, false);
   setQuality();
   showMotion();
+  if (/^\d{15,21}$/.test(DISCORD_ID)) {
+    const known = store.get('picture');        // last picture seen, so returning visitors don't watch it change
+    if (known && known.startsWith(`https://cdn.discordapp.com/avatars/${DISCORD_ID}/`)) showPicture(known);
+    showPresence(); setInterval(showPresence, 30000);
+  }
 })();

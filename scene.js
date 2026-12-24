@@ -13,14 +13,15 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   const rand = (a, b) => a + Math.random() * (b - a);
 
   let W = 1, H = 1, dpr = 1, size = 100, left = 0, pad = 0, rest = 1.3, reach = 1, deep = 12;
-  let pageGround = 0, enterGround = 0, ground = 0;
+  let pageGround = 0, enterGround = 0, lowGround = 0, ground = 0;
+  let sunk = false, sunkSince = -1e9;                // cinema mode: the name rests at the bottom of the screen
   let mode = 'enter', since = 0, riseFrom = -1e9, still = false, done = {};
   let snowing = true, amount = 1;
 
   const letters = [...name].map(char => ({
     char, x: 0, wide: 0, top: null, snow: null, hole: null, stem: null,
     push: 0, rise: 1, speed: 0, tall: 1,           // music and standing up
-    pull: 0, pullV: 0, lean: 0, leanV: 0, held: null, shed: 0,
+    pull: 0, pullV: 0, lean: 0, leanV: 0, held: null, sink: 0, sinkV: 0,
   }));
 
   /* ---------- measuring: read each glyph's outline from its pixels ---------- */
@@ -64,7 +65,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
 
   function measure(o) {
     ({ W, H, dpr, left, rest, reach } = o);
-    pageGround = o.ground;
+    pageGround = o.ground; lowGround = Math.max(o.ground, H - Math.max(left, 28));
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
 
     ctx.font = `800 100px ${font}`;
@@ -106,7 +107,8 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     sky = sky.filter(f => f.x < W + 60).slice(0, n);
     while (sky.length < n) sky.push(make(sky.length));
   }
-  const topAt = (l, c) => ground - l.top[c] * l.tall - l.snow[c];
+  const foot = l => ground + l.sink * (lowGround - pageGround);      // where this letter stands right now
+  const topAt = (l, c) => foot(l) - l.top[c] * l.tall - l.snow[c];
   function land(f, before) {
     for (const l of letters) {
       const c = Math.floor((f.x - l.x + pad) / COL);
@@ -163,9 +165,10 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
   function drawFlakes(near) {
     if (still) return;
+    const floor = foot(letters[letters.length >> 1]);
     for (const f of sky) {
       if ((f.plane === 2) !== near) continue;
-      const low = mode === 'live' ? clamp(1 - (f.y - ground) / (H * .1), .22, 1) : 1;      // keep the player readable
+      const low = mode === 'live' ? clamp(1 - (f.y - floor) / (H * .1), .22, 1) : 1;      // keep the player readable
       ctx.globalAlpha = f.alpha * low;
       ctx.drawImage(flake, f.x - f.r, f.y - f.r, f.r * 2, f.r * 2);
     }
@@ -184,7 +187,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   function onLetter(l) {                            // stand at the letter's foot, stretched and leaning
     const z = lens.z * dpr;
     ctx.setTransform(z, 0, -l.lean * l.tall * z, l.tall * z,
-      (lens.cx + (l.x - lens.ox) * lens.z) * dpr, (lens.cy + (ground - lens.oy) * lens.z) * dpr);
+      (lens.cx + (l.x - lens.ox) * lens.z) * dpr, (lens.cy + (foot(l) - lens.oy) * lens.z) * dpr);
   }
   function onScreen(l) {
     const a = lens.cx + (l.x - pad - lens.ox) * lens.z, b = lens.cx + (l.x + l.wide + pad - lens.ox) * lens.z;
@@ -216,7 +219,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   function drawCap(l) {
     if (l.rise < .5) return;
     world();
-    const n = l.top.length, X = c => l.x - pad + (c + .5) * COL + l.lean * l.top[c] * l.tall, Y = c => ground - l.top[c] * l.tall;
+    const n = l.top.length, X = c => l.x - pad + (c + .5) * COL + l.lean * l.top[c] * l.tall, Y = c => foot(l) - l.top[c] * l.tall;
     let c = 0;
     while (c < n) {
       while (c < n && (!l.top[c] || l.snow[c] < .5)) c++;
@@ -240,6 +243,7 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
     let busy = false;
     letters.forEach((l, i) => {
       const up = now > riseFrom + (still ? 0 : i * 62) ? 1 : 0;
+      const down = now > sunkSince + i * (sunk ? 55 : 22) === sunk ? 1 : 0;
       if (still) { l.rise = up; l.speed = 0; }
       for (let left = dt; left > 0; left -= 8) {
         const h = Math.min(left, 8) / 1000;
@@ -248,12 +252,15 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
           l.pullV += (-l.pull * 230 - l.pullV * 8.5) * h; l.pull += l.pullV * h;
           l.leanV += (-l.lean * 190 - l.leanV * 6.5) * h; l.lean += l.leanV * h;
         }
+        // Critically damped: glides into place without bouncing, and can turn round at any point.
+        const pace = sunk ? 5 : 8.5;
+        l.sinkV += ((down - l.sink) * pace * pace - l.sinkV * 2 * pace) * h; l.sink += l.sinkV * h;
       }
       const target = l.held ? 0 : want(i, l), was = l.push;
       l.push += (target - l.push) * (1 - Math.exp(-dt / (target > l.push ? 42 : 190)));
       l.climb = (l.push - was) / dt * 1000;
       l.tall = Math.max(0, l.rise * (rest + reach * l.push + l.pull));
-      if (Math.abs(up - l.rise) + Math.abs(l.speed) + l.push + Math.abs(l.pull) + Math.abs(l.pullV) + Math.abs(l.lean) + Math.abs(l.leanV) > .004) busy = true;
+      if (Math.abs(up - l.rise) + Math.abs(l.speed) + l.push + Math.abs(l.pull) + Math.abs(l.pullV) + Math.abs(l.lean) + Math.abs(l.leanV) + Math.abs(down - l.sink) + Math.abs(l.sinkV) > .004) busy = true;
     });
     return busy;
   }
@@ -296,8 +303,8 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
       const cover = clamp(t / COVER, 0, 1), k = clamp((t - COVER - HOLD) / BURST, 0, 1);
       if (k > 0) {
         const door = letters.reduce((a, l) => l.stem.height > a.stem.height ? l : a), e = k ** 1.7;
-        if (!done.burst) { done.burst = true; done.onBurst?.(door.x + door.stem.x, ground - door.stem.y * door.tall); }
-        const x = door.x + door.stem.x, y = ground - door.stem.y * door.tall;
+        if (!done.burst) { done.burst = true; done.onBurst?.(door.x + door.stem.x, foot(door) - door.stem.y * door.tall); }
+        const x = door.x + door.stem.x, y = foot(door) - door.stem.y * door.tall;
         const far = 1.15 * Math.max(W / door.stem.half, H / (door.stem.y * door.tall));
         aim(Math.exp(Math.log(far) * e), x, y, mix(x, W / 2, e), mix(y, H / 2, e));
       }
@@ -325,13 +332,13 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   /* ---------- grabbing letters ---------- */
   function letterAt(x, y) {
     if (mode !== 'live') return null;
-    return letters.find(l => x > l.x && x < l.x + l.wide * .97 && y < ground + 8 && y > ground - Math.max(...l.top) * l.tall - 14) || null;
+    return letters.find(l => x > l.x && x < l.x + l.wide * .97 && y < foot(l) + 8 && y > foot(l) - Math.max(...l.top) * l.tall - 14) || null;
   }
-  function grab(l, x, y) { l.held = { x, share: Math.max(.12, (ground - y) / l.tall / size) }; l.pullV = l.leanV = 0; }
+  function grab(l, x, y) { l.held = { x, share: Math.max(.12, (foot(l) - y) / l.tall / size) }; l.pullV = l.leanV = 0; }
   function drag(l, x, y) {
-    const most = (ground - 8) / (TALL * size);
-    l.pull = clamp((ground - y) / (l.held.share * size), rest * .3, Math.max(rest, most)) - rest - reach * l.push;
-    l.lean = clamp((x - l.held.x) / Math.max(90, ground - y), -.75, .75);
+    const most = (foot(l) - 8) / (TALL * size);
+    l.pull = clamp((foot(l) - y) / (l.held.share * size), rest * .3, Math.max(rest, most)) - rest - reach * l.push;
+    l.lean = clamp((x - l.held.x) / Math.max(90, foot(l) - y), -.75, .75);
   }
   function release(l) {
     const force = Math.min(1, Math.abs(l.pull) * .7 + Math.abs(l.lean));
@@ -343,9 +350,9 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
   }
 
   return {
-    letters, measure, setReach, frame, letterAt, grab, drag, release, shake,
+    letters, foot, measure, setReach, frame, letterAt, grab, drag, release, shake,
     get mode() { return mode; },
-    get ground() { return ground; },
+    set sunk(on) { if (on !== sunk) { sunk = on; sunkSince = performance.now(); } },
     set still(on) { still = on; if (on) { puffs = []; letters.forEach(l => l.snow?.fill(0)); } },
     set snow(on) { snowing = on; },
     set amount(n) { amount = n; fillSky(); },
