@@ -1,13 +1,16 @@
 (() => {
   'use strict';
 
-  // Changing a track? Regenerate levels.js too, or the lettering won't match the music.
+  // Changing a song? Run tools/make-levels.py too, or the effects won't match the music.
   const TRACKS = [
     { artist: 'LUCKI', title: 'GEEKED N BLESSED', src: 'track-01-lucki-geeked-n-blessed.mp3' },
     { artist: 'LUCKI X BOAT', title: '01.11.25', src: 'track-02-lucki-x-boat-011125.m4a' },
     { artist: 'Yeat & Summrs', title: "Can't Get That", src: 'track-03-yeat-summrs-cant-get-that.mp3' },
   ];
   const NAME = 'madison';
+  // Live Discord status. Join discord.gg/lanyard, then paste your numeric Discord user ID here.
+  const DISCORD_ID = '';
+  const CINEMA_AFTER = 5000;
 
   const $ = id => document.getElementById(id);
   const root = document.documentElement, body = document.body;
@@ -15,6 +18,9 @@
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
   const clock = s => Number.isFinite(s) ? Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0') : '0:00';
   const say = text => { $('status').textContent = text; };
+
+  const scene = createScene($('scene'), { name: NAME, font: 'Syne, sans-serif' });
+  const film = window.createVideoFX ? createVideoFX($('film'), video) : null;
 
   /* ---------- reduced motion ----------
      Respected by default, but plenty of people switch Windows animations off for speed,
@@ -25,9 +31,12 @@
   function showMotion() {
     calm = prefersLess.matches && store.get('motion') !== 'on';
     root.classList.toggle('calm', calm);
+    scene.still = calm;
+    if (calm) { $('film').hidden = true; document.querySelector('.stage').classList.remove('drawn'); }
     $('motion').hidden = !prefersLess.matches;
     $('motion').textContent = calm ? 'turn on animations' : 'turn off animations';
-    if (!entered) calm ? video.pause() : video.play().catch(() => {});   // muted preview in the small window
+    if (!entered) calm ? video.pause() : video.play().catch(() => {});
+    wake();
   }
   $('motion').onclick = () => { store.set('motion', calm ? 'on' : 'off'); showMotion(); };
   prefersLess.addEventListener('change', showMotion);
@@ -38,7 +47,7 @@
   const FPS = window.LEVELS ? LEVELS.fps : 15;
   const levels = TRACKS.map((_, i) => {
     const t = window.LEVELS && LEVELS.tracks[i];
-    return { peaks: t ? decode(t.peaks) : new Float32Array(160).fill(.4), bands: decode(t && t.bands) };
+    return { peaks: t ? decode(t.peaks) : new Float32Array(160).fill(.4), bands: decode(t && t.bands), hits: t && t.hits || [] };
   });
   const bandAt = (bands, letter, t) => {
     const f = Math.max(0, t * FPS), a = Math.floor(f), k = f - a;
@@ -47,13 +56,14 @@
   };
 
   /* ---------- state ---------- */
-  let index = 0, entered = false, enteredAt = 0;
+  let index = 0, entered = false;
   let playing = false;     // what the visitor asked for; the audio element follows
   let switching = false, token = 0;
   let level = .65, gain = 1, fadeTimer = 0;
   let head = 0;            // playhead in seconds, smoothed between the browser's coarse updates
 
   const length = () => Number.isFinite(audio.duration) && !switching ? audio.duration : levels[index].bands.length / 7 / FPS;
+  const sounding = () => playing && !switching && !audio.paused;
 
   /* ---------- sound ---------- */
   function fade(to, ms) {
@@ -89,11 +99,11 @@
   }
   async function select(i, play) {
     const mine = ++token;
-    const forward = i >= index;
     index = (i + TRACKS.length) % TRACKS.length;
     if (play) playing = true;
     switching = true; head = 0;
-    showTrack(forward); showState(); wake();
+    if (entered && !document.hidden) scene.swap(performance.now(), burst);
+    showTrack(); showState(); wake();
     if (!audio.paused && !document.hidden) await fade(0, 150);
     if (mine !== token) return;
     audio.src = TRACKS[index].src;
@@ -114,8 +124,8 @@
   });
   function showTrack() {
     const t = TRACKS[index];
-    const write = () => { $('title').textContent = t.title; $('artist').textContent = t.artist; };
-    song.classList.add('swap'); write();
+    song.classList.add('swap');
+    $('title').textContent = t.title; $('artist').textContent = t.artist;
     song.offsetWidth;                          // restart the slide-in
     song.classList.remove('swap');
     trackButtons.forEach((b, i) => b.setAttribute('aria-current', i === index));
@@ -128,7 +138,7 @@
   function showState() {
     body.classList.toggle('playing', playing);
     $('play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
-    wake();
+    stir(); wake();
   }
   let lastSecond = '';
   function showTime() {
@@ -140,139 +150,235 @@
     seek.setAttribute('aria-valuetext', now + ' of ' + end);
   }
 
+  /* ---------- colour: follow the strongest hue in the video ---------- */
+  const swatch = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  swatch.canvas.width = 24; swatch.canvas.height = 14;
+  const tint = [188, 203, 144], tintTo = [188, 203, 144];
+  let tintCss = '#bccb90', sampledAt = 0, tintShownAt = 0;
+  function sampleColour(now) {
+    if (now - sampledAt < 320 || video.readyState < 2) return;
+    sampledAt = now;
+    let px;
+    try { swatch.drawImage(video, 0, 0, 24, 14); px = swatch.getImageData(0, 0, 24, 14).data; } catch { return; }
+    const hues = new Float32Array(18); let vivid = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255, hi = Math.max(r, g, b), d = hi - Math.min(r, g, b);
+      if (d < .02) continue;
+      const h = hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4, w = d * d;
+      hues[Math.floor(h * 3) % 18] += w; vivid += d;
+    }
+    vivid /= px.length / 4;
+    const spread = [...hues].map((w, i) => w + (hues[(i + 1) % 18] + hues[(i + 17) % 18]) * .5), best = spread.indexOf(Math.max(...spread));
+    const hue = best * 20 + 10, s = clamp((vivid - .05) * 5, .06, .82), l = .77;
+    const f = n => { const k = (n + hue / 30) % 12; return 255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))); };
+    [tintTo[0], tintTo[1], tintTo[2]] = [f(0), f(8), f(4)];
+  }
+  function moveTint(now, dt) {
+    const k = 1 - Math.exp(-dt / 420);
+    for (let i = 0; i < 3; i++) tint[i] += (tintTo[i] - tint[i]) * k;
+    if (now - tintShownAt < 100) return;
+    tintShownAt = now;
+    const css = `rgb(${tint.map(Math.round).join()})`;
+    if (css !== tintCss) { tintCss = css; root.style.setProperty('--accent', css); }
+  }
+
   /* ---------- waveform ---------- */
   const canvas = $('wave'), pen = canvas.getContext('2d');
   const shown = levels[0].peaks.slice();
-  let morphFrom = shown.slice(), morphStart = -1e4, hover = -1, W = 0, H = 0;
-  function drawWave(now) {
+  let morphFrom = shown.slice(), morphStart = -1e4, hover = -1, W = 0, H = 0, thump = 0;
+  function drawWave(now, dt) {
     const target = levels[index].peaks, n = shown.length, age = now - morphStart;
     for (let i = 0; i < n; i++) {              // bars roll over to the new song from left to right
       const k = 1 - Math.pow(1 - clamp((age - i * 2) / 420, 0, 1), 3);
       shown[i] = morphFrom[i] + (target[i] - morphFrom[i]) * k;
     }
+    thump *= Math.exp(-dt / 130);
     const step = 5, bars = Math.floor((W + 2) / step), at = clamp(head / (length() || 1), 0, 1) * bars;
     pen.clearRect(0, 0, W, H);
     for (let b = 0; b < bars; b++) {
-      const h = Math.max(3, Math.pow(shown[Math.floor(b / bars * n)], 1.5) * H), x = b * step;
+      const kick = calm ? 0 : thump * .5 * Math.exp(-((b - at) ** 2) / 60);      // a bump that rides the playhead
+      const h = clamp(Math.pow(shown[Math.floor(b / bars * n)], 1.5) * H * (1 + kick) + kick * 8, 3, H), x = b * step;
       const done = clamp(at - b, 0, 1), near = hover >= 0 && b <= hover * bars;
       if (done < 1) { pen.fillStyle = near ? '#f3ecdc99' : '#f3ecdc4d'; pen.fillRect(x, H - h, 3, h); }
-      if (done > 0) { pen.fillStyle = '#bccb90'; pen.fillRect(x, H - h, 3 * done, h); }
+      if (done > 0) { pen.fillStyle = tintCss; pen.fillRect(x, H - h, 3 * done, h); }
     }
     return age < 420 + n * 2;
   }
 
-  /* ---------- lettering ---------- */
-  const TALL = .74, FONT = 'Syne, sans-serif';         // height of the tallest letter, in ems
-  const plate = $('letters'), ink = plate.getContext('2d');
-  const letters = [...NAME].map(char => ({ char, x: 0, push: 0, rise: 0, speed: 0 }));
-  let rest = 1.3, reach = 1.15, size = 100, base = 0, plateScale = 1;
-
-  function fitLetters(dpr) {
-    const h1 = $('name'), css = getComputedStyle(root), width = h1.clientWidth;
-    rest = +css.getPropertyValue('--rest'); reach = +css.getPropertyValue('--reach');
-    ink.setTransform(1, 0, 0, 1, 0, 0);
-    ink.font = '800 100px ' + FONT;
-    let x = 0;
-    const marks = letters.map(l => { const m = ink.measureText(l.char); l.x = x; x += m.width - 4.5; return m; });
-    const left = -marks[0].actualBoundingBoxLeft, end = marks.length - 1;
-    const span = letters[end].x + marks[end].actualBoundingBoxRight - left;      // edge to edge, ignoring side gaps
-    size = Math.min(width / span * 100, Math.max(56, (innerHeight - 250) * .5));
-    letters.forEach(l => { l.x = (l.x - left) * size / 100; });
-    h1.style.setProperty('--size', size + 'px');
-
-    // Never let a loud moment push the letters into the header.
-    const room = h1.getBoundingClientRect().bottom - document.querySelector('.top').getBoundingClientRect().bottom - 12;
-    reach = clamp(room / (TALL * size) - rest, .2, reach);
-    base = Math.ceil(TALL * size * (rest + reach) * 1.08);
-    const height = base + Math.ceil(size * .06 * (rest + reach));      // round letters dip below the line
-    plate.width = width * dpr; plate.height = height * dpr;
-    plate.style.height = height + 'px'; plate.style.bottom = base - height + 'px';
-    ink.font = '800 ' + size + 'px ' + FONT;
-    ink.fillStyle = '#f3ecdc';
-    plateScale = dpr;
+  /* ---------- the beat: every bass hit moves the snow, the water and the picture together ---------- */
+  let heard = 0, glitchedAt = 0;
+  function listen(now) {
+    const hits = levels[index].hits;
+    if (!sounding() || calm || scene.mode !== 'live') { heard = head; return; }
+    if (head < heard || head - heard > .4) heard = head;      // seeked
+    for (let i = 0; i < hits.length; i += 2) {
+      const at = hits[i] / 100;
+      if (at <= heard) continue;
+      if (at > head) break;
+      const power = hits[i + 1] / 99;
+      thump = Math.max(thump, power);
+      scene.letters.forEach((l, k) => {
+        const loud = bandAt(levels[index].bands, k, at + .03);
+        if (loud * power < .42) return;
+        scene.shake(l, clamp(loud * power * .9, 0, 1));
+        film?.drop(l.x + l.wide / 2, scene.ground, .045, .16 * loud * power);
+      });
+      if (power > .72 && now - glitchedAt > 1700) { glitchedAt = now; film?.hit(.35 + .5 * power); }
+    }
+    heard = head;
+  }
+  function burst(x, y) {
+    film?.hit(1);
+    for (let i = 0; i < 5; i++) film?.drop(x, y, .05 + i * .035, .5);
   }
 
-  function moveLetters(now, dt) {
-    let busy = false;
-    const bands = levels[index].bands, sounding = playing && !switching && !audio.paused;
-    ink.setTransform(1, 0, 0, 1, 0, 0);
-    ink.clearRect(0, 0, plate.width, plate.height);
-    letters.forEach((l, i) => {
-      // Standing up on entry: a soft spring, one letter after another.
-      const up = entered && now - enteredAt > (calm ? 0 : 520 + i * 65) ? 1 : 0;
-      if (calm) l.rise = up;
-      else for (let s = dt; s > 0; s -= 8) {
-        const h = Math.min(s, 8) / 1000;
-        l.speed += ((up - l.rise) * 130 - l.speed * 15) * h;
-        l.rise += l.speed * h;
-      }
-      // Then the music: jump up fast, fall back slowly.
-      const want = sounding && !calm ? bandAt(bands, i, head) : 0;
-      l.push += (want - l.push) * (1 - Math.exp(-dt / (want > l.push ? 42 : 190)));
-      if (Math.abs(up - l.rise) > .001 || Math.abs(l.speed) > .001 || l.push > .002) busy = true;
-      const tall = Math.max(0, l.rise * (rest + reach * l.push));
-      if (tall < .002) return;
-      ink.setTransform(plateScale, 0, 0, plateScale * tall, l.x * plateScale, base * plateScale);
-      ink.fillText(l.char, 0, 0);
-    });
-    return busy || (entered && now - enteredAt < 1200);
-  }
-
-  /* ---------- background drift ---------- */
+  /* ---------- pointer: stir the water and the snow, grab the letters ---------- */
+  const pointer = { x: -1e4, y: -1e4, vx: 0, vy: 0, speed: 0, at: 0 };
   const aim = { x: 0, y: 0 }, drift = { x: 0, y: 0 };
-  function moveVideo(dt) {
-    const k = 1 - Math.exp(-dt / 260);
-    drift.x += (aim.x - drift.x) * k; drift.y += (aim.y - drift.y) * k;
-    video.style.transform = `translate3d(${(drift.x * -1.6).toFixed(3)}%,${(drift.y * -1.6).toFixed(3)}%,0) scale(1.05)`;
-    return Math.abs(aim.x - drift.x) + Math.abs(aim.y - drift.y) > .002;
-  }
-  if (matchMedia('(hover: hover) and (pointer: fine)').matches) addEventListener('pointermove', e => {
-    if (!entered || calm) return;
-    aim.x = e.clientX / innerWidth * 2 - 1; aim.y = e.clientY / innerHeight * 2 - 1;
+  const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const onControl = target => !!target.closest?.('button, a, input');
+  let held = null;
+  addEventListener('pointermove', e => {
+    stir();
+    if (calm) return;
+    const now = performance.now(), dt = clamp(now - pointer.at, 4, 60), dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
+    if (pointer.x > -1e3 && now - pointer.at < 200) {
+      pointer.vx = dx / dt; pointer.vy = dy / dt; pointer.speed = Math.hypot(dx, dy) / dt;
+      const steps = clamp(Math.ceil(Math.hypot(dx, dy) / 16), 1, 8), force = clamp(pointer.speed * .05, .006, .085);
+      if (scene.mode === 'live') for (let i = 1; i <= steps; i++) film?.drop(pointer.x + dx * i / steps, pointer.y + dy * i / steps, .02, force);
+    }
+    pointer.x = e.clientX; pointer.y = e.clientY; pointer.at = now;
+    if (fine) { aim.x = e.clientX / innerWidth * 2 - 1; aim.y = e.clientY / innerHeight * 2 - 1; }
+    if (held) scene.drag(held, e.clientX, e.clientY);
+    else if (fine) body.classList.toggle('over-letter', !onControl(e.target) && !!scene.letterAt(e.clientX, e.clientY));
     wake();
   }, { passive: true });
+  $('main').addEventListener('pointerdown', e => {
+    if (e.button || calm || onControl(e.target)) return;
+    const l = scene.letterAt(e.clientX, e.clientY);
+    if (l) {
+      held = l; scene.grab(l, e.clientX, e.clientY);
+      try { $('main').setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      body.classList.add('holding');
+    } else film?.drop(e.clientX, e.clientY, .05, .55);
+    wake();
+  });
+  function letGo() {
+    if (!held) return;
+    const l = held, force = scene.release(l);
+    held = null; body.classList.remove('holding', 'over-letter');
+    film?.drop(l.x + l.wide / 2, scene.ground - 40, .07, .7 * force);
+    if (force > .75) film?.hit(.45);
+    wake();
+  }
+  addEventListener('pointerup', letGo); addEventListener('pointercancel', letGo); addEventListener('blur', letGo);
+
+  /* ---------- cinema mode ---------- */
+  let idleTimer = 0;
+  function stir() {
+    if (body.classList.contains('cinema')) body.classList.remove('cinema');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      const busy = held || document.querySelector('.foot:hover .player:hover, .links :is(a, button):hover, :focus-visible');
+      if (entered && playing && !calm && !busy) body.classList.add('cinema');
+    }, CINEMA_AFTER);
+  }
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(type, stir, { passive: true });
 
   /* ---------- one loop for everything that moves; it sleeps when nothing does ---------- */
-  let frame = 0, last = 0;
+  let frame = 0, last = 0, shade = -1, cinemaShade = 0;
+  const idle = (i, l) => {                     // before entering: a slow swell, and letters rise to meet the cursor
+    if (calm) return 0;
+    const near = fine ? Math.exp(-(((pointer.x - l.x - l.wide / 2) / (l.wide * 1.1)) ** 2)) : 0;
+    return .1 + .09 * Math.sin(performance.now() / 700 - i * .75) + near * .55;
+  };
+  const music = i => sounding() && !calm ? bandAt(levels[index].bands, i, head) : 0;
   function tick(now) {
-    const dt = clamp(now - last, 1, 50); last = now;
+    const raw = now - last, dt = clamp(raw, 1, 50); last = now;
     if (!switching) {
       const real = audio.currentTime;
       if (audio.paused || audio.seeking || audio.readyState < 3) head = real;
       else { head += dt / 1000; const off = real - head; head = Math.abs(off) > .25 ? real : head + off * .08; }
     }
-    const a = moveLetters(now, dt), b = drawWave(now), c = moveVideo(dt);
-    showTime();
-    frame = a || b || c || !audio.paused ? requestAnimationFrame(tick) : 0;
-  }
-  function wake() { if (!frame) { last = performance.now(); frame = requestAnimationFrame(tick); } }
+    listen(now);
+    const s = scene.frame(now, dt, { want: entered ? music : idle, pointer });
+    pointer.speed *= Math.exp(-dt / 90);
 
+    const k = 1 - Math.exp(-dt / 260);
+    drift.x += (aim.x - drift.x) * k; drift.y += (aim.y - drift.y) * k;
+    const drifting = Math.abs(aim.x - drift.x) + Math.abs(aim.y - drift.y) > .002;
+    if (film && !calm) {
+      film.draw(now, dt, { driftX: drift.x * .014, driftY: -drift.y * .014, zoom: 1.06 * s.zoom, boost: s.boost });
+      if (film.ready && $('film').hidden) { $('film').hidden = false; document.querySelector('.stage').classList.add('drawn'); }
+    }
+    cinemaShade += ((body.classList.contains('cinema') ? .45 : 0) - cinemaShade) * (1 - Math.exp(-dt / 600));
+    const dark = s.shade * (1 - cinemaShade);
+    if (Math.abs(dark - shade) > .002) { shade = dark; $('shade').style.opacity = dark.toFixed(3); }
+
+    if (!calm) sampleColour(now);
+    moveTint(now, dt);
+    const waving = entered && drawWave(now, dt);
+    showTime();
+    watchSpeed(raw);
+    frame = s.busy || waving || drifting || !audio.paused || (!calm && !document.hidden) ? requestAnimationFrame(tick) : 0;
+  }
+  function wake() { if (!frame) { last = performance.now() - 16; frame = requestAnimationFrame(tick); } }
+
+  /* ---------- slower devices: step the effects down until it runs smoothly ---------- */
+  let quality = matchMedia('(max-width: 820px)').matches ? 1 : 2, slow = 0, counted = 0;
+  function watchSpeed(raw) {
+    if (raw > 250 || !quality) return;         // a background tab, not a slow one
+    slow += raw; counted++;
+    if (counted < 100) return;
+    const average = slow / counted; slow = counted = 0;
+    if (average > 23) { quality--; setQuality(); }
+  }
+  function setQuality() {
+    scene.amount = [.35, .7, 1][quality];
+    if (film) film.water = quality > 0;
+    measure();
+  }
+
+  /* ---------- size ---------- */
   function measure() {
-    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const h1 = $('name'), box = h1.getBoundingClientRect(), css = getComputedStyle(root);
+    const dpr = Math.min(devicePixelRatio || 1, [1, 1.75, 2][quality]), w = root.clientWidth, h = innerHeight;
+    const place = () => scene.measure({
+      W: w, H: h, dpr, left: box.left, width: box.width, ground: h1.getBoundingClientRect().bottom,
+      rest: +css.getPropertyValue('--rest'), reach: +css.getPropertyValue('--reach'), maxSize: Math.max(56, (h - 250) * .5),
+    });
+    let at = place();
+    if (Math.abs(h1.offsetHeight - .72 * at.size * +css.getPropertyValue('--rest')) > 1) { h1.style.setProperty('--size', at.size + 'px'); at = place(); }
+    scene.setReach(h1.getBoundingClientRect().bottom - document.querySelector('.top').getBoundingClientRect().bottom - 12);
+    root.style.setProperty('--name-top', at.top + 'px'); root.style.setProperty('--name-bottom', at.bottom + 'px');
+    film?.resize(w, h, Math.min(devicePixelRatio || 1, 1.5, 1920 / w) * [.6, .85, 1][quality]);
+
     W = canvas.clientWidth; H = canvas.clientHeight;
     canvas.width = W * dpr; canvas.height = H * dpr;
     pen.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fitLetters(dpr);
     wake();
   }
   addEventListener('resize', measure);
+  addEventListener('scroll', () => { scene.moveTo($('name').getBoundingClientRect().bottom); wake(); }, { passive: true });
   document.fonts.load('800 100px Syne', NAME).then(measure, () => {});
 
   /* ---------- controls ---------- */
   $('entry').onclick = () => {
     if (entered) return;
-    entered = true; enteredAt = performance.now();
-    body.classList.add('entered');
+    entered = true;
+    body.classList.add('entered', 'arriving');
+    setTimeout(() => body.classList.remove('arriving'), 3600);
     $('main').inert = false;
     video.play().catch(() => {});
-    start(1400);
+    start(1600);
+    scene.enter(performance.now(), () => burst(innerWidth / 2, innerHeight / 2));
     $('play').focus({ preventScroll: true });
   };
   $('play').onclick = () => playing ? stop() : start();
   $('prev').onclick = () => select(index - 1, true);
   $('next').onclick = () => select(index + 1, true);
 
-  const jump = t => { if (!switching) { audio.currentTime = head = clamp(t, 0, Math.max(0, length() - .1)); lastSecond = ''; wake(); } };
+  const jump = t => { if (!switching) { audio.currentTime = head = heard = clamp(t, 0, Math.max(0, length() - .1)); lastSecond = ''; wake(); } };
   seek.oninput = () => jump(seek.value / 1000 * length());
   seek.onkeydown = e => {
     const by = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
@@ -303,8 +409,7 @@
 
   audio.onended = () => select(index + 1, true);
   audio.onerror = () => { playing = false; showState(); say('Track could not load. Try another track.'); };
-  audio.onplay = audio.onseeked = audio.ondurationchange = wake;
-  audio.onplaying = wake;
+  audio.onplay = audio.onseeked = audio.ondurationchange = audio.onplaying = wake;
   audio.onpause = () => { if (playing && !switching && !audio.ended) { playing = false; showState(); } };   // headphones, phone calls
   if ('mediaSession' in navigator) {
     const on = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* not supported here */ } };
@@ -313,7 +418,21 @@
     on('seekto', d => jump(d.seekTime));
   }
 
-  showMotion();
-  measure();
+  /* ---------- live Discord status, through lanyard.rest ---------- */
+  async function showPresence() {
+    if (document.hidden) return;
+    try {
+      const { data } = await (await fetch('https://api.lanyard.rest/v1/users/' + DISCORD_ID)).json();
+      const game = data.activities.find(a => a.type === 0), state = data.discord_status;
+      const text = data.listening_to_spotify && data.spotify ? 'listening to ' + data.spotify.song : game ? 'playing ' + game.name : { online: 'online', idle: 'away', dnd: 'do not disturb' }[state] || 'offline';
+      $('presence').textContent = text;
+      $('presence').style.setProperty('--state', { online: '#5fcf86', idle: '#f0b45a', dnd: '#ef6a63' }[state] || '#8b8f86');
+      $('presence').hidden = false;
+    } catch { $('presence').hidden = true; }
+  }
+  if (/^\d{15,21}$/.test(DISCORD_ID)) { showPresence(); setInterval(showPresence, 30000); }
+
   select(0, false);
+  setQuality();
+  showMotion();
 })();

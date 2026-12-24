@@ -11,29 +11,32 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Syne:wght@800&display=swap">
-  <link rel="stylesheet" href="styles.css?v=2">
-  <script src="levels.js?v=2" defer></script>
-  <script src="script.js?v=2" defer></script>
+  <link rel="stylesheet" href="styles.css?v=4">
+  <script src="levels.js?v=4" defer></script>
+  <script src="video-fx.js?v=4" defer></script>
+  <script src="scene.js?v=4" defer></script>
+  <script src="script.js?v=4" defer></script>
 </head>
 <body>
   <button id="entry" class="entry">
     <span>madisonbeer.net</span>
-    <strong>click to enter</strong>
-    <small>sound on</small>
+    <div><strong>click to enter</strong><small>sound on</small></div>
   </button>
 
   <button id="motion" class="motion" hidden></button>
 
   <div class="stage" aria-hidden="true">
     <video id="bg" muted loop playsinline preload="auto" poster="background-poster.jpg?v=3" src="background-madisonbeer.mp4?v=3"></video>
+    <canvas id="film" hidden></canvas>
   </div>
-  <div class="shade"></div>
+  <div class="shade" id="shade"></div>
+  <canvas id="scene" class="scene" aria-hidden="true"></canvas>
 
   <main id="main" inert>
     <header class="top">
       <div class="who">
         <img src="avatar-madisonbeer.jpg" alt="" width="52" height="52">
-        <p>@madisonbeer</p>
+        <p>@madisonbeer<small id="presence" hidden></small></p>
       </div>
       <div class="links">
         <button id="discord"><span>discord</span><small id="discord-name">madisonbeer</small></button>
@@ -42,7 +45,7 @@
       </div>
     </header>
 
-    <h1 id="name"><span class="sr">madison</span><canvas id="letters" aria-hidden="true"></canvas></h1>
+    <h1 id="name"><span class="sr">madison</span></h1>
 
     <div class="foot">
       <p class="bio">i always happen to be where money falls, work? work what?</p>
