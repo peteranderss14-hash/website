@@ -388,7 +388,12 @@ window.createScene = (canvas, { name, font, ink = '#f3ecdc', night = '#0b0c08' }
       done.arrive = arrive;
       if (still) { mode = 'live'; since = now; ground = pageGround; riseFrom = -1e9; arrive(); } else { mode = 'fly'; since = now; }
     },
-    /** The song-change transition. Calling it again mid-way keeps the letters open a little longer. */
+    /** The page is behind a breaking sheet of glass (mirror.js): be ready there at once, and let the name rise once it falls. */
+    reveal(now, wait) {
+      mode = 'live'; since = now + wait; riseFrom = now + wait; ground = pageGround; done.burst = true; puffs = [];
+      letters.forEach(l => { l.rise = l.speed = l.push = 0; l.snow.fill(0); });
+    },
+    /** The song-change transition where the glass can't be used. Calling it again mid-way keeps the letters open a little longer. */
     swap(now, onBurst) {
       if (still || mode === 'enter' || mode === 'fly') return;
       done.onBurst = onBurst;

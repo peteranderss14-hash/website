@@ -1,4 +1,5 @@
 /* The drop: the lettering turns to chrome, breaks into solid pieces, and slams back together.
+   drops.js holds two other things it can do instead: melt into liquid metal, or blow away as gold dust.
    Draws on its own hidden canvas; scene.js puts the pieces behind and in front of the people in the video. */
 'use strict';
 
@@ -7,7 +8,7 @@ window.createShatter = video => {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: 'high-performance' });
   if (!gl) return null;
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x)), mix = (a, b, k) => a + (b - a) * k, rand = (a, b) => a + Math.random() * (b - a);
-  const LAYERS = 18, SIZE = 15;                     // most copies of a piece that make up its thickness; numbers per corner
+  const LAYERS = 26, SIZE = 15;                     // most copies of a piece that make up its thickness; numbers per corner
 
   const PIECES = [`#version 300 es
     in vec4 pos; in vec3 at; in vec3 across; in vec3 up; in vec2 kind;
@@ -15,15 +16,10 @@ window.createShatter = video => {
     void main() { gl_Position = pos; vAt = at; vAcross = across; vUp = up; vKind = kind; vScreen = pos.xy / pos.w; }`, `#version 300 es
     precision highp float;
     uniform sampler2D stencil, height, room;
-    uniform vec2 texel; uniform float wipe, crack, share, flash, aspect, bevel;
+    uniform vec2 texel; uniform float wipe, crack, share, flash, aspect, bevel, gold;
     in vec3 vAt; in vec3 vAcross; in vec3 vUp; in vec2 vKind; in vec2 vScreen;
     out vec4 o;
-    vec3 studio(float y) {                          // a photo studio: soft box above, bright horizon, dark floor
-      vec3 c = mix(vec3(.05, .055, .07), vec3(.30, .27, .24), smoothstep(-1., -.12, y));
-      c = mix(c, vec3(.72, .76, .84), smoothstep(-.03, .05, y));
-      c = mix(c, vec3(.16, .19, .25), smoothstep(.10, .62, y));
-      return mix(c, vec3(1.25), smoothstep(.70, .82, y) * (1. - smoothstep(.93, 1., y) * .4));
-    }
+    ${DROPS.METAL}
     void main() {
       bool splinter = vAt.x < -.5;
       float a = splinter ? 1. : texture(stencil, vAt.xy).a;
@@ -34,22 +30,13 @@ window.createShatter = video => {
       vec3 n = normalize(vec3(slope * bevel, 1));
       vec3 face = normalize(cross(vAcross, vUp));
       n = normalize(vAcross * n.x + vUp * n.y + face * n.z);
-      vec3 eye = normalize(vec3(vScreen * vec2(aspect, 1) * .42, -1));
-      if (dot(n, eye) > 0.) n = -n;
-      vec3 r = reflect(eye, n);
-      vec2 look = r.xy / (2. * sqrt(max(dot(r.xy, r.xy) + (r.z + 1.) * (r.z + 1.), .02)));
-      vec2 uv = .5 + look * 1.25 + vScreen * vec2(.30, .22);
-      uv = 1. - abs(1. - mod(uv, 2.));
-      vec3 film = textureLod(room, vec2(uv.x, (1. - uv.y) * share), 1.5).rgb;
-      vec3 light = studio(clamp(look.y * 2.1 + vScreen.y * .22, -1., 1.));
-      vec3 c = film * (.55 + light * 1.5) + light * .52;
-      c += pow(max(dot(r, normalize(vec3(-.45, .62, .64))), 0.), 70.) * 2.4 + pow(max(dot(r, normalize(vec3(.7, .2, .5))), 0.), 26.) * vec3(.55, .42, .28);
-      c = c * c * (3. - 2. * min(c, 1.)) * .55 + c * .5;                       // more contrast, like polished metal
+      vec3 film, c = metal(n, vScreen, aspect, room, share, film);
       if (vKind.x < .99) {                          // the cut sides: brushed metal, brightest along the front rim
         float rim = smoothstep(.80, .97, vKind.x);
         vec3 side = film * (.35 + .75 * smoothstep(-.6, .8, face.x * .6 + face.y)) + studio(face.y * .9 + face.x * .35) * .30;
         c = mix(side * (.45 + .5 * vKind.x), side + .45, rim * .7);
       }
+      c *= mix(vec3(1), vec3(1.16, .84, .40), gold);
       float width = fwidth(vAt.z) * 1.3, seam = splinter ? 0. : 1. - smoothstep(width * .4, width, vAt.z);
       c += seam * crack * vec3(1.5, 1.15, .75) + flash * vec3(1., .93, .82);
       float done = smoothstep(-.05, .05, wipe - vAt.x * .86 - (1. - vAt.y) * .14);
@@ -127,6 +114,7 @@ window.createShatter = video => {
     b.vz = near < .3 ? -deep * rand(.25, 1.1) : near > .93 ? deep * rand(.52, .7) : deep * rand(.04, .46);
     const a = rand(0, 6.283), t = rand(-.75, .75); b.ax = Math.cos(a) * Math.sqrt(1 - t * t); b.ay = Math.sin(a) * Math.sqrt(1 - t * t); b.az = t;
     b.turn = rand(2.2, 6.5) * (Math.random() < .5 ? -1 : 1); b.wait = rand(0, .12);
+    b.px = b.py = b.pvx = b.pvy = b.ps = b.pvs = 0;
   }
   /** The moment of the break: throw away empty cells, balance the rest, and add splinters. */
   function shatter(splinters) {
@@ -151,39 +139,68 @@ window.createShatter = video => {
   }
 
   /* ---------- where every piece is, from the time since the break alone, so it always ends on the beat ---------- */
-  function place(t, long, foot, thick) {
-    const deep = H * 1.35;
+  /** Whatever is in the air can be shoved by the mouse or a finger, and slides when a phone is tilted. x, y: where it is on screen. */
+  function push(b, x, y, o, reach, friction) {
+    const s = o.dt / 1000, keep = Math.exp(-s * friction), { pointer: p, tilt } = o;
+    b.sx = x; b.sy = y; b.pvx *= keep; b.pvy *= keep;
+    if (b.pvs !== undefined) { b.pvs *= keep; b.ps += b.pvs * s; }
+    if (p.speed > .04) {
+      const dx = x - p.x, dy = y - p.y, d = Math.hypot(dx, dy);
+      if (d < reach) {
+        const k = (1 - d / reach) * (1 - Math.exp(-o.dt / 40)), out = Math.min(1, p.speed) * 900 / (d + 1);
+        b.pvx += (p.vx * 1000 - b.pvx) * k * .8 + dx * out * k; b.pvy += (p.vy * 1000 - b.pvy) * k * .8 + dy * out * k;
+        if (b.pvs !== undefined) b.pvs += (Math.random() < .5 ? -1 : 1) * k * 26 * Math.min(1, p.speed);
+      }
+    }
+    b.pvx += tilt.x * W * 3.2 * s; b.pvy += tilt.y * H * 2.2 * s;
+    b.px += b.pvx * s; b.py += b.pvy * s;
+  }
+  function place(t, long, foot, thick, o) {
+    const deep = H * 1.35, cy = Math.cos(o.yaw), sy = Math.sin(o.yaw);
     for (const b of bits) {
       if (t <= 0) { b.x = b.y = b.z = b.angle = 0; b.fade = 1; } else {
-        const k = clamp((t - long * (.44 + b.wait)) / (long * (.56 - b.wait)), 0, 1), stay = 1 - k ** 3.4;       // falls back slowly, then slams shut
-        const out = 1 - Math.exp(-t * 5.2), slow = .8 * out + .2 * Math.min(1.4, t / long * 1.5);
-        b.x = b.vx * slow * stay; b.y = (b.vy * slow - H * .05 * t * t / long) * stay; b.z = Math.min(b.vz * slow * stay, deep * .74);
-        b.angle = b.turn * (.62 * out + .5 * t / long) * stay; b.fade = b.splinter ? clamp((1 - t / long) * 2.2, 0, 1) : 1;
+        const from = o.hang ? .84 + b.wait * .4 : .44 + b.wait, k = clamp((t - long * from) / (long * (1 - from)), 0, 1), stay = 1 - k ** 3.4;       // falls back slowly, then slams shut
+        const run = o.hang ? .05 * t + .28 * (1 - Math.exp(-t * 3.4)) : t;                             // time all but stops while it hangs
+        const out = 1 - Math.exp(-t * 5.2), slow = .8 * out + .2 * Math.min(1.4, run / long * 1.5), near = Math.max(.1, 1 - b.z / deep);
+        push(b, b.cx + (b.x || 0) / near, b.cy - (b.y || 0) / near, o, Math.min(W, H) * .2 + 40, 1.5);
+        b.x = (b.vx * slow + b.px) * stay; b.y = (b.vy * slow - H * .05 * run * run / long - b.py) * stay; b.z = Math.min(b.vz * slow * stay, deep * .74);
+        b.angle = (b.turn * (.62 * out + .5 * run / long) + b.ps) * stay; b.fade = b.splinter ? clamp((1 - run / long) * 2.2, 0, 1) * (o.hang ? stay : 1) : 1;
       }
       b.drop = foot(b.letter) - b.foot;
     }
     bits.sort((p, q) => p.z - q.z);
-    const need = bits.reduce((n, b) => n + b.cell.length * 3 * (b.splinter ? 2 : LAYERS), 0) * SIZE;
+    const need = bits.reduce((n, b) => n + b.cell.length * (b.splinter ? 6 : 3 * LAYERS + 6), 0) * SIZE;
     if (data.length < need) data = new Float32Array(need);
     let i = 0; show = { back: [0, 0], front: [0, 0] };
     for (const b of bits) {
       const c = Math.cos(b.angle), s = Math.sin(b.angle), n = 1 - c, { ax, ay, az } = b;
       const X = [c + ax * ax * n, ay * ax * n + az * s, az * ax * n - ay * s], Y = [ax * ay * n - az * s, c + ay * ay * n, az * ay * n + ax * s], Z = [ax * az * n + ay * s, ay * az * n - ax * s, c + az * az * n];
+      if (sy) for (const v of [X, Y, Z]) [v[0], v[2]] = [v[0] * cy + v[2] * sy, v[2] * cy - v[0] * sy];       // the camera has moved round
+      const midX = (b.cx - W / 2 + b.x) * cy + b.z * sy, midZ = Math.min(b.z * cy - (b.cx - W / 2 + b.x) * sy, deep * .8);
       // As many copies as it takes to look solid from this side: few when it faces us, more when it is edge-on or close.
       const seen = thick * Math.hypot(Z[0], Z[1]) / Math.max(.1, 1 - b.z / deep) * scale;
-      const layers = t <= 0 ? 1 : b.splinter ? 2 : clamp(Math.ceil(seen / 1.7) + 1, 2, LAYERS), start = i / SIZE, grow = t <= 0 ? 1.006 : 1;                       // no hairlines between resting pieces
-      for (let layer = 0; layer < layers; layer++) {
-        const depth = layers === 1 ? 0 : (layer / (layers - 1) - 1) * thick * (b.splinter ? .2 : 1), lit = layers === 1 ? 1 : layer / (layers - 1);
-        const put = (px, py, edge) => {
-          const dx = (px - b.cx) * grow, dy = -(py - b.cy) * grow;
-          const x = b.cx - W / 2 + b.x + X[0] * dx + Y[0] * dy + Z[0] * depth, y = H / 2 - b.cy - b.drop + b.y + X[1] * dx + Y[1] * dy + Z[1] * depth, z = b.z + X[2] * dx + Y[2] * dy + Z[2] * depth;
-          data[i++] = x / (W / 2); data[i++] = y / (H / 2); data[i++] = 0; data[i++] = Math.max(.1, 1 - z / deep);
-          data[i++] = b.splinter ? -1 : px / W; data[i++] = (py - box.y) / box.h; data[i++] = edge;
-          data[i++] = X[0]; data[i++] = X[1]; data[i++] = X[2]; data[i++] = Y[0]; data[i++] = Y[1]; data[i++] = Y[2];
-          data[i++] = lit; data[i++] = b.fade;
-        };
-        const mx = b.cell.reduce((a, p) => a + p[0], 0) / b.cell.length, my = b.cell.reduce((a, p) => a + p[1], 0) / b.cell.length;
-        for (let j = 0; j < b.cell.length; j++) { const p = b.cell[j], q = b.cell[(j + 1) % b.cell.length]; put(mx, my, 1); put(p[0], p[1], 0); put(q[0], q[1], 0); }
+      const layers = t <= 0 ? 1 : b.splinter ? 2 : clamp(Math.ceil(seen / 1.15) + 1, 2, LAYERS), start = i / SIZE, grow = t <= 0 ? 1.006 : 1;                       // no hairlines between resting pieces
+      const mx = b.cell.reduce((a, p) => a + p[0], 0) / b.cell.length, my = b.cell.reduce((a, p) => a + p[1], 0) / b.cell.length;
+      const put = (px, py, edge, depth, lit, across, up) => {
+        const dx = (px - b.cx) * grow, dy = -(py - b.cy) * grow;
+        const x = midX + X[0] * dx + Y[0] * dy + Z[0] * depth, y = H / 2 - b.cy - b.drop + b.y + X[1] * dx + Y[1] * dy + Z[1] * depth, z = midZ + X[2] * dx + Y[2] * dy + Z[2] * depth;
+        data[i++] = x / (W / 2); data[i++] = y / (H / 2); data[i++] = 0; data[i++] = Math.max(.1, 1 - z / deep);
+        data[i++] = b.splinter ? -1 : px / W; data[i++] = (py - box.y) / box.h; data[i++] = edge;
+        data[i++] = across[0]; data[i++] = across[1]; data[i++] = across[2]; data[i++] = up[0]; data[i++] = up[1]; data[i++] = up[2];
+        data[i++] = lit; data[i++] = b.fade;
+      };
+      const walls = () => {                           // the broken sides: solid from front to back
+        for (let j = 0; j < b.cell.length; j++) {
+          const p = b.cell[j], q = b.cell[(j + 1) % b.cell.length], ex = q[0] - p[0], ey = p[1] - q[1], far = Math.hypot(ex, ey) || 1, E = [0, 1, 2].map(k => (X[k] * ex + Y[k] * ey) / far);
+          if (Z[0] * E[1] - Z[1] * E[0] <= 0) continue;                      // on the far side
+          const near = Z[2] > 0 ? 0 : -thick, off = -thick - near;
+          for (const [c, d] of [[p, near], [q, near], [q, off], [p, near], [q, off], [p, off]]) put(c[0], c[1], 1, d, d === near ? .985 : 0, Z, E);
+        }
+      };
+      for (let layer = 0; layer < layers; layer++) {                           // from the side facing away to the side facing us
+        const lit = layers === 1 ? 1 : layer / (layers - 1), depth = layers === 1 ? 0 : (Z[2] > 0 ? lit - 1 : -lit) * thick * (b.splinter ? .2 : 1);
+        if (layer === layers - 1 && layers > 1 && !b.splinter) walls();
+        for (let j = 0; j < b.cell.length; j++) { const p = b.cell[j], q = b.cell[(j + 1) % b.cell.length]; put(mx, my, 1, depth, lit, X, Y); put(p[0], p[1], 0, depth, lit, X, Y); put(q[0], q[1], 0, depth, lit, X, Y); }
       }
       const part = b.z > 0 ? show.front : show.back;                       // sorted, so each part is one run of corners
       if (!part[1]) part[0] = start;
@@ -191,6 +208,21 @@ window.createShatter = video => {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, corners); gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, i), gl.DYNAMIC_DRAW);
   }
+
+  /** Points spread evenly inside the lettering, for the effects that rebuild it from small parts. */
+  function spots(scene) {
+    const w = Math.min(mask.width, 900), h = Math.max(8, Math.round(w * box.h / W)); tiny.canvas.width = w; tiny.canvas.height = h; tiny.drawImage(mask, 0, 0, w, h);
+    const px = tiny.getImageData(0, 0, w, h).data, list = [], { letters } = scene, ends = letters.map((l, i) => letters[i + 1] ? (l.x + l.wide + letters[i + 1].x) / 2 : 1e9);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (px[(y * w + x) * 4 + 3] > 120) { const X = (x + .5) / w * W; list.push({ x: X, y: box.y + (y + .5) / h * box.h, step: W / w, letter: letters[ends.findIndex(e => X < e)] }); }
+    return list;
+  }
+  const kit = {
+    page: { get W() { return W; }, get H() { return H; }, get scale() { return scale; } }, room, height: soft[1], box: () => box, push,
+    build(...pair) { try { return build(pair); } catch (err) { console.warn('One drop effect off:', err.message); return null; } },
+    clear() { gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); },
+  };
+  const others = { liquid: canFloat ? DROPS.createLiquid(gl, kit) : null, dust: DROPS.createDust(gl, kit) };
+  let style = 'glass', active = null, stage = null;
 
   function copyLetters(scene) {                      // the lettering as it stands right now, sharp and as a soft height map
     const k = Math.min(scale, 2048 / W), w = Math.round(W * k), h = Math.max(4, Math.round(box.h * k));
@@ -226,29 +258,45 @@ window.createShatter = video => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mirror); gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  let look = { wipe: 0, crack: 0, flash: 0 };
+  let look = { wipe: 0, crack: 0, flash: 0, gold: 0 };
   return {
     get ready() { return !lost && bits.length > 0; },
     get pieces() { return bits.length; },
     resize(w, h, s) { W = w; H = h; scale = s; canvas.width = Math.round(w * s); canvas.height = Math.round(h * s); bits = []; },
-    plan, shatter, clear() { bits = []; }, sweep() { bits = bits.filter(b => !b.splinter); },
-    /** Once per frame. t: seconds since the break, or 0 while whole. long: seconds until everything is back. */
-    update(scene, share, t, long, next) {
-      look = next; letterSize = scene.size;
+    /** kind: 'glass', 'liquid' or 'dust'. One this device can't do becomes glass; the one in use is returned. */
+    plan(scene, count, kind = 'glass') { style = others[kind] ? kind : 'glass'; active = null; plan(scene, count); return style; },
+    shatter(scene, many) { if (style === 'glass') shatter(many ? 110 : 45); else others[style].start(scene, spots(scene), many); },
+    clear() { bits = []; active = null; others.liquid?.clear(); others.dust?.clear(); }, sweep() { bits = bits.filter(b => !b.splinter); },
+    /** A tap or click: everything in the air is thrown away from it. */
+    poke(x, y) {
+      if (active === others.dust) return active?.blow(x, y);
+      for (const b of active ? active.beads : bits) {
+        if (b.sx === undefined) continue;
+        const dx = b.sx - x, dy = b.sy - y, d = Math.hypot(dx, dy) + 1, k = Math.exp(-d * d / (W * H * .05)) * H * 1.5;
+        b.pvx += dx / d * k; b.pvy += dy / d * k; if (b.pvs !== undefined) b.pvs += (Math.random() - .5) * k * .03;
+      }
+    },
+    /** Once per frame. t: seconds since the break, or 0 while whole. long: seconds until everything is back.
+        o: dt, pointer, tilt, hang (time stops in between), yaw (how far the camera has moved round), loud (each letter's music). */
+    update(scene, share, t, long, next, o) {
+      look = next; letterSize = scene.size; stage = scene;
       if (t <= 0) copyLetters(scene);
       takeRoom(share);
-      place(t, long, scene.foot, scene.size * .07);
+      active = t > 0 && style !== 'glass' ? others[style] : null;
+      if (active) active.update(scene, t, long, look, o); else place(t, long, scene.foot, scene.size * .07, o);
     },
     /** part: 'back' or 'front' of the people. Returns the canvas, or null when there is nothing there. */
     draw(part) {
-      if (lost || !show || !show[part][1]) return null;
-      gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      if (lost) return null;
+      if (active) return active.draw(part, stage) ? canvas : null;
+      if (!show || !show[part][1]) return null;
+      kit.clear();
       gl.useProgram(pieces.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       [['stencil', stencil], ['height', soft[1]], ['room', room]].forEach(([name, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(pieces.at(name), i); });
       const step = scaleStep();
       gl.uniform2f(pieces.at('texel'), step / W, step / box.h); gl.uniform1f(pieces.at('aspect'), W / H); gl.uniform1f(pieces.at('share'), 1);
       gl.uniform1f(pieces.at('bevel'), .052 * letterSize / step);          // the same roundness at every letter size
-      for (const k of ['wipe', 'crack', 'flash']) gl.uniform1f(pieces.at(k), look[k]);
+      for (const k of ['wipe', 'crack', 'flash', 'gold']) gl.uniform1f(pieces.at(k), look[k]);
       gl.bindBuffer(gl.ARRAY_BUFFER, corners);
       [4, 3, 3, 3, 2].reduce((from, n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, SIZE * 4, from * 4); return from + n; }, 0);
       gl.drawArrays(gl.TRIANGLES, show[part][0], show[part][1]);
